@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: thetasolver
+Description: Certified single-exponential complex Riemann theta solver (C11 / FLINT 3.x)
+Version: @VERSION@
+URL: https://github.com/paulmillr/research
+Cflags: -I${includedir} -I@FLINT_PREFIX@/include
+Libs: -L${libdir} -Wl,-rpath,${libdir} -lthetasolver -L@FLINT_PREFIX@/lib -Wl,-rpath,@FLINT_PREFIX@/lib -lflint -lmpfr -lgmp -lm -lpthread
