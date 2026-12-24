@@ -8,47 +8,257 @@
 #include <flint/fmpq_vec.h>
 
 /* ============================================================================
- * Universal Mod-2r Shell Packing Envelope (Theorem 2.2 / Appendix B.4)
+ * Pure-Arb Universal Mod-2r Shell Packing Envelope (Theorem 2.2 / Appendix B.4)
+ *
+ * Computes a rigorous outward-rounded Arb upper bound on
+ *   E(s, c) = sum_{r >= 1} (2*r)^s * exp(-pi * c * (r - 1)^2)
+ * using an Arb-certified monotone geometric tail bound (zero IEEE-754 double
+ * or libm trust, arbitrary exponent range via Arb/fmpz).
  * ============================================================================ */
+
+void theta_shell_E_ub_arb(
+    arb_t E_ub_out,
+    slong s,
+    const arb_t scale_lam1_sq,
+    slong prec)
+{
+    if (s < 1 || !arb_is_finite(scale_lam1_sq) || !arb_is_positive(scale_lam1_sq)) {
+        arb_pos_inf(E_ub_out);
+        return;
+    }
+
+    const slong wp = (prec >= 96) ? prec : 96;
+    arb_t pi_val, c_lb, c_pi, sum, term, pow_r, arg, ratio, frac_r, half_a, tiny;
+    arf_t lb_c, ub_res;
+    arb_init(pi_val); arb_init(c_lb); arb_init(c_pi);
+    arb_init(sum); arb_init(term); arb_init(pow_r);
+    arb_init(arg); arb_init(ratio); arb_init(frac_r);
+    arb_init(half_a); arb_init(tiny);
+    arf_init(lb_c); arf_init(ub_res);
+
+    /* Extract strict positive lower bound on scale_lam1_sq so exp(-pi*c_lb*(r-1)^2)
+     * is a strict upper bound for every point in scale_lam1_sq. */
+    arb_get_lbound_arf(lb_c, scale_lam1_sq, wp);
+    arb_set_arf(c_lb, lb_c);
+    if (!arb_is_positive(c_lb)) {
+        arb_pos_inf(E_ub_out);
+        goto cleanup;
+    }
+
+    arb_const_pi(pi_val, wp);
+    arb_mul(c_pi, pi_val, c_lb, wp);
+    arb_set_si(half_a, 1);
+    arb_mul_2exp_si(half_a, half_a, -1); /* 1/2 */
+
+    /* r = 1 term: 2^s */
+    arb_one(sum);
+    arb_mul_2exp_si(sum, sum, s);
+
+    /* Sum shells r = 2, 3, ... until monotone ratio
+     *   q_r = ((r+1)/r)^s * exp(-c_pi * (2*r - 1)) < 1/2
+     * is strictly certified in Arb. Since ((r+1)/r)^s decreases and (2r-1) increases
+     * with r >= 1, q_k < 1/2 for all k >= r, hence sum_{k > r} T_k < T_r. */
+    const slong r_cap = 1000000;
+    slong r_half = -1;
+    int converged = 0;
+
+    for (slong r = 2; r <= r_cap; r++) {
+        /* T_r = (2*r)^s * exp(-c_pi * (r - 1)^2) */
+        fmpz_t rm1_sq;
+        fmpz_init(rm1_sq);
+        fmpz_set_si(rm1_sq, r - 1);
+        fmpz_mul(rm1_sq, rm1_sq, rm1_sq);
+        arb_mul_fmpz(arg, c_pi, rm1_sq, wp);
+        fmpz_clear(rm1_sq);
+        arb_neg(arg, arg);
+        arb_exp(term, arg, wp);
+
+        arb_set_si(pow_r, 2 * r);
+        arb_pow_ui(pow_r, pow_r, (ulong)s, wp);
+        arb_mul(term, term, pow_r, wp);
+        arb_add(sum, sum, term, wp);
+
+        /* Monotone ratio q_r = ((r+1)/r)^s * exp(-c_pi * (2*r - 1)) */
+        arb_set_si(frac_r, r + 1);
+        arb_div_si(frac_r, frac_r, r, wp);
+        arb_pow_ui(frac_r, frac_r, (ulong)s, wp);
+
+        arb_mul_si(arg, c_pi, -(2 * r - 1), wp);
+        arb_exp(ratio, arg, wp);
+        arb_mul(ratio, ratio, frac_r, wp);
+
+        if (arb_lt(ratio, half_a)) {
+            if (r_half < 0) r_half = r;
+            /* Continue slightly past r_half for tight tail unless T_r <= 2^{-24} * sum */
+            arb_mul_2exp_si(tiny, sum, -24);
+            if (arb_le(term, tiny) || (r - r_half) >= 16) {
+                /* Exact proved remainder: sum_{k >= r+1} T_k < T_r */
+                arb_add(sum, sum, term, wp);
+                converged = 1;
+                break;
+            }
+        }
+    }
+
+    if (!converged) {
+        arb_pos_inf(E_ub_out);
+    } else {
+        arb_get_ubound_arf(ub_res, sum, wp);
+        arb_set_arf(E_ub_out, ub_res);
+    }
+
+cleanup:
+    arf_clear(lb_c); arf_clear(ub_res);
+    arb_clear(pi_val); arb_clear(c_lb); arb_clear(c_pi);
+    arb_clear(sum); arb_clear(term); arb_clear(pow_r);
+    arb_clear(arg); arb_clear(ratio); arb_clear(frac_r);
+    arb_clear(half_a); arb_clear(tiny);
+}
 
 double theta_shell_log2_E(slong s, double scale_lam1_sq)
 {
-    /* E(c) = sum_{r >= 1} (2*r)^s * exp(-pi * c * (r - 1)^2)
-     * Uses exact log-sum-exp summation with analytic tail bound. */
-    if (scale_lam1_sq <= 0.0) return 1e9;
-    const double pi = 3.14159265358979323846;
-    const double inv_ln2 = 1.44269504088896340736;
-    const double c = pi * scale_lam1_sq;
+    if (s < 1 || !(scale_lam1_sq > 0.0) || !isfinite(scale_lam1_sq))
+        return 1e9;
+    arb_t c_a, E_a, l_a, ln2_a;
+    arf_t ub;
+    arb_init(c_a); arb_init(E_a); arb_init(l_a); arb_init(ln2_a);
+    arf_init(ub);
 
-    /* Peak index r_peak satisfies s/r ~ 2 c (r-1) => r ~ 1 + sqrt(s/(2c)) */
-    slong r_max = (slong)ceil(1.0 + sqrt((double)s / (2.0 * c)) + sqrt(100.0 / c)) + 8;
-    if (r_max < 24) r_max = 24;
-    if (r_max > 200000) r_max = 200000;
-
-    double max_log2 = (double)s; /* r = 1 term: 2^s */
-    double *terms = (double *)malloc((size_t)(r_max + 1) * sizeof(double));
-    for (slong r = 1; r <= r_max; r++) {
-        double rm1 = (double)(r - 1);
-        double lt = (double)s * log2(2.0 * (double)r) - (c * rm1 * rm1) * inv_ln2;
-        terms[r] = lt;
-        if (lt > max_log2) max_log2 = lt;
+    arb_set_d(c_a, scale_lam1_sq);
+    theta_shell_E_ub_arb(E_a, s, c_a, 96);
+    double res = 1e9;
+    if (arb_is_finite(E_a) && arb_is_positive(E_a)) {
+        arb_log(l_a, E_a, 96);
+        arb_const_log2(ln2_a, 96);
+        arb_div(l_a, l_a, ln2_a, 96);
+        arb_get_ubound_arf(ub, l_a, 96);
+        res = arf_get_d(ub, ARF_RND_UP);
     }
 
-    double sum_scaled = 0.0;
-    for (slong r = 1; r <= r_max; r++) {
-        double diff = terms[r] - max_log2;
-        if (diff > -100.0)
-            sum_scaled += exp2(diff);
-    }
-    free(terms);
-
-    /* Add +1e-6 outward safety margin */
-    return max_log2 + log2(sum_scaled) + 1e-6;
+    arf_clear(ub);
+    arb_clear(c_a); arb_clear(E_a); arb_clear(l_a); arb_clear(ln2_a);
+    return res;
 }
 
 /* ============================================================================
- * Certified Top-Scale Tail Error Bound (Theorem 2.2)
+ * Pure-Arb Certified Top-Scale Tail Error Bound (Theorem 2.2)
  * ============================================================================ */
+
+void theta_top_tail_bound_arb(
+    arb_t err_out,
+    slong s,
+    slong J,
+    const arb_t tau_scale_lb,
+    const fmpq_t delta_min,
+    const fmpq_t lam1_sq,
+    slong prec)
+{
+    /* Outside the unique minimizer(s):
+     *   - Shell r=1 (Delta_min <= excess < lam_1^2):
+     *       <= 2^s * exp(-pi * 2^J * tau_lb * Delta_min)
+     *   - Outer shells r >= 2 (excess >= (r-1)^2 * lam_1^2):
+     *       <= sum_{r>=2} (2r)^s * exp(-pi * 2^J * tau_lb * lam_1^2 * (r-1)^2)
+     * Sums outer shells until the strictly decreasing shell ratio q_r < 1/2 is
+     * certified in Arb, then adds exact geometric tail T_r (zero hardcoded cutoff).
+     */
+    if (s < 1 || !arb_is_finite(tau_scale_lb) || !arb_is_positive(tau_scale_lb) ||
+        fmpq_sgn(lam1_sq) <= 0 || fmpq_sgn(delta_min) < 0) {
+        arb_pos_inf(err_out);
+        return;
+    }
+
+    const slong wp = (prec >= 96) ? prec : 96;
+    arb_t pi_val, scale_a, dm_a, l1_a, arg1, t1, t2;
+    arb_t c_lam, term, pow_r, ratio, frac_r, half_a, tiny;
+    arf_t lb_tau, ub;
+    arb_init(pi_val); arb_init(scale_a); arb_init(dm_a); arb_init(l1_a);
+    arb_init(arg1); arb_init(t1); arb_init(t2);
+    arb_init(c_lam); arb_init(term); arb_init(pow_r);
+    arb_init(ratio); arb_init(frac_r); arb_init(half_a); arb_init(tiny);
+    arf_init(lb_tau); arf_init(ub);
+
+    arb_get_lbound_arf(lb_tau, tau_scale_lb, wp);
+    arb_set_arf(scale_a, lb_tau);
+    if (!arb_is_positive(scale_a)) {
+        arb_pos_inf(err_out);
+        goto cleanup;
+    }
+
+    arb_const_pi(pi_val, wp);
+    arb_mul_2exp_si(scale_a, scale_a, J);
+    arb_set_fmpq(dm_a, delta_min, wp);
+    arb_set_fmpq(l1_a, lam1_sq, wp);
+
+    /* t1 = 2^s * exp(-pi * 2^J * tau_lb * delta_min) */
+    arb_mul(arg1, scale_a, dm_a, wp);
+    arb_mul(arg1, arg1, pi_val, wp);
+    arb_neg(arg1, arg1);
+    arb_exp(t1, arg1, wp);
+    arb_mul_2exp_si(t1, t1, s);
+
+    /* c_lam = pi * 2^J * tau_lb * lam_1^2 */
+    arb_mul(c_lam, scale_a, l1_a, wp);
+    arb_mul(c_lam, c_lam, pi_val, wp);
+    arb_set_si(half_a, 1);
+    arb_mul_2exp_si(half_a, half_a, -1); /* 1/2 */
+
+    arb_zero(t2);
+    const slong r_cap = 1000000;
+    slong r_half = -1;
+    int converged = 0;
+
+    for (slong r = 2; r <= r_cap; r++) {
+        fmpz_t rm1_sq;
+        fmpz_init(rm1_sq);
+        fmpz_set_si(rm1_sq, r - 1);
+        fmpz_mul(rm1_sq, rm1_sq, rm1_sq);
+        arb_mul_fmpz(arg1, c_lam, rm1_sq, wp);
+        fmpz_clear(rm1_sq);
+        arb_neg(arg1, arg1);
+        arb_exp(term, arg1, wp);
+
+        arb_set_si(pow_r, 2 * r);
+        arb_pow_ui(pow_r, pow_r, (ulong)s, wp);
+        arb_mul(term, term, pow_r, wp);
+        arb_add(t2, t2, term, wp);
+
+        /* Monotone shell ratio q_r = ((r+1)/r)^s * exp(-c_lam * (2*r - 1)) */
+        arb_set_si(frac_r, r + 1);
+        arb_div_si(frac_r, frac_r, r, wp);
+        arb_pow_ui(frac_r, frac_r, (ulong)s, wp);
+
+        arb_mul_si(arg1, c_lam, -(2 * r - 1), wp);
+        arb_exp(ratio, arg1, wp);
+        arb_mul(ratio, ratio, frac_r, wp);
+
+        if (arb_lt(ratio, half_a)) {
+            if (r_half < 0) r_half = r;
+            arb_add(tiny, t1, t2, wp);
+            arb_mul_2exp_si(tiny, tiny, -24);
+            if (arb_le(term, tiny) || (r - r_half) >= 8) {
+                /* Exact geometric remainder: sum_{k >= r+1} T_k < T_r */
+                arb_add(t2, t2, term, wp);
+                converged = 1;
+                break;
+            }
+        }
+    }
+
+    if (!converged) {
+        arb_pos_inf(err_out);
+    } else {
+        arb_add(err_out, t1, t2, wp);
+        arb_get_ubound_arf(ub, err_out, wp);
+        arb_set_arf(err_out, ub);
+    }
+
+cleanup:
+    arf_clear(lb_tau); arf_clear(ub);
+    arb_clear(c_lam); arb_clear(term); arb_clear(pow_r);
+    arb_clear(ratio); arb_clear(frac_r); arb_clear(half_a); arb_clear(tiny);
+    arb_clear(pi_val); arb_clear(scale_a); arb_clear(dm_a); arb_clear(l1_a);
+    arb_clear(arg1); arb_clear(t1); arb_clear(t2);
+}
 
 void theta_top_tail_bound(
     arb_t err_out,
@@ -59,62 +269,15 @@ void theta_top_tail_bound(
     const fmpq_t lam1_sq,
     slong prec)
 {
-    /* Outside the unique minimizer(s):
-     *   - Shell r=1 (Delta_min <= excess < lam_1^2): <= 2^s vectors, each <= exp(-pi * 2^J * tau_scale * Delta_min)
-     *   - Outer shells r >= 2 (excess >= (r-1)^2 * lam_1^2): sum_{r>=2} (2r)^s * exp(-pi * 2^J * tau_scale * lam_1^2 * (r-1)^2)
-     */
-    arb_t pi_val, scale_a, dm_a, l1_a, arg1, t1, t2;
-    arb_init(pi_val); arb_init(scale_a); arb_init(dm_a); arb_init(l1_a);
-    arb_init(arg1); arb_init(t1); arb_init(t2);
-
-    arb_const_pi(pi_val, prec);
-    arb_set_d(scale_a, tau_scale);
-    arb_mul_2exp_si(scale_a, scale_a, J);
-    arb_set_fmpq(dm_a, delta_min, prec);
-    arb_set_fmpq(l1_a, lam1_sq, prec);
-
-    /* t1 = 2^s * exp(-pi * 2^J * tau_scale * delta_min) */
-    arb_mul(arg1, scale_a, dm_a, prec);
-    arb_mul(arg1, arg1, pi_val, prec);
-    arb_neg(arg1, arg1);
-    arb_exp(t1, arg1, prec);
-    arb_mul_2exp_si(t1, t1, s);
-
-    /* t2 = sum_{r=2}^{R_cut} (2r)^s * exp(-pi * 2^J * tau_scale * lam_1^2 * (r-1)^2)
-     * Since for r >= 2, (r-1)^2 >= 1 and 2r <= 4*(r-1), bound cleanly in arb_t. */
-    arb_t c_lam, term, ratio_est;
-    arb_init(c_lam); arb_init(term); arb_init(ratio_est);
-    arb_mul(c_lam, scale_a, l1_a, prec);
-    arb_mul(c_lam, c_lam, pi_val, prec);
-
-    arb_zero(t2);
-    /* Sum shells r = 2..16 explicitly; geometric remainder for r > 16 */
-    for (slong r = 2; r <= 16; r++) {
-        slong rm1_sq = (r - 1) * (r - 1);
-        arb_mul_si(arg1, c_lam, -rm1_sq, prec);
-        arb_exp(term, arg1, prec);
-        arb_t pow_r;
-        arb_init(pow_r);
-        arb_set_si(pow_r, 2 * r);
-        arb_pow_ui(pow_r, pow_r, (ulong)s, prec);
-        arb_mul(term, term, pow_r, prec);
-        arb_add(t2, t2, term, prec);
-        arb_clear(pow_r);
+    if (!(tau_scale > 0.0) || !isfinite(tau_scale)) {
+        arb_pos_inf(err_out);
+        return;
     }
-    /* Double t2 as conservative factor covering r > 16 (since c_lam >> s) */
-    arb_mul_2exp_si(t2, t2, 1);
-
-    arb_add(err_out, t1, t2, prec);
-    /* Keep strictly non-negative upper bound as a centered ball [0, err_ub] -> radius err_ub */
-    arf_t ub;
-    arf_init(ub);
-    arb_get_ubound_arf(ub, err_out, prec);
-    arb_set_arf(err_out, ub);
-    arf_clear(ub);
-
-    arb_clear(c_lam); arb_clear(term); arb_clear(ratio_est);
-    arb_clear(pi_val); arb_clear(scale_a); arb_clear(dm_a); arb_clear(l1_a);
-    arb_clear(arg1); arb_clear(t1); arb_clear(t2);
+    arb_t tau_a;
+    arb_init(tau_a);
+    arb_set_d(tau_a, tau_scale);
+    theta_top_tail_bound_arb(err_out, s, J, tau_a, delta_min, lam1_sq, prec);
+    arb_clear(tau_a);
 }
 
 /* ============================================================================
@@ -155,11 +318,26 @@ int theta_params_build(
 
     /* Bernstein ellipse parameter: r_0 = 1/4, analyticity strip |Im(zeta)| < 1/2
      * on [-r_0, r_0] => scaled semi-axis sum rho_E = 2 + sqrt(3) ~ 3.73205.
-     * E_bern_max = E(0.5 * (1 - 1/(16(s+2))) * mu^2). */
-    double mu_sq_d = arf_get_d(arb_midref(mu_sq), ARF_RND_DOWN);
-    if (mu_sq_d <= 0.0) mu_sq_d = 0.8660254;
-    double c_bern = 0.5 * (1.0 - 1.0 / (16.0 * (double)(s + 2))) * mu_sq_d;
-    pm->log2_E_bern = theta_shell_log2_E(s, c_bern);
+     * Compute E_bern_max = E(0.5 * (1 - 1/(16(s+2))) * mu^2) strictly in pure Arb! */
+    const slong eb_prec = 128;
+    arb_t c_bern_a, E_bern_a, log_E_a, ln2_a;
+    arb_init(c_bern_a); arb_init(E_bern_a); arb_init(log_E_a); arb_init(ln2_a);
+
+    arb_set_si(c_bern_a, 16 * (s + 2) - 1);
+    arb_div_si(c_bern_a, c_bern_a, 32 * (s + 2), eb_prec);
+    arb_mul(c_bern_a, c_bern_a, mu_sq, eb_prec);
+    theta_shell_E_ub_arb(E_bern_a, s, c_bern_a, eb_prec);
+
+    arb_log(log_E_a, E_bern_a, eb_prec);
+    arb_const_log2(ln2_a, eb_prec);
+    arb_div(log_E_a, log_E_a, ln2_a, eb_prec);
+    {
+        arf_t ub_le;
+        arf_init(ub_le);
+        arb_get_ubound_arf(ub_le, log_E_a, eb_prec);
+        pm->log2_E_bern = arf_get_d(ub_le, ARF_RND_UP);
+        arf_clear(ub_le);
+    }
 
     const double rho_E = 2.0 + sqrt(3.0);
     const double log2_rho = log2(rho_E);
@@ -175,30 +353,36 @@ int theta_params_build(
     pm->g_lam = (slong)ceil(log2(lam_M));
     if (pm->g_lam < 2) pm->g_lam = 2;
 
-    /* Certified upper bound on Chebyshev truncation error in arb_t:
-     *   eps_cheb <= 4 * 2^{log2_E_bern} / (rho_E^M * (rho_E - 1)) */
+    /* Pure-Arb certified upper bound on Chebyshev truncation error:
+     *   eps_cheb <= 4 * E_bern_a / (rho_E^M * (rho_E - 1))
+     * Zero IEEE-754 double intermediate; if M is tight, increment M by 2 until
+     * cheb_err_ub <= 2^{-(B+2)} is strictly certified in Arb. */
     slong wp = P_hi + 64;
-    arb_t rho_a, rho_pow, num_a, den_a;
-    arb_init(rho_a); arb_init(rho_pow); arb_init(num_a); arb_init(den_a);
-    arb_sqrt_ui(rho_a, 3, wp);
-    arb_add_si(rho_a, rho_a, 2, wp);
-    arb_pow_ui(rho_pow, rho_a, (ulong)pm->M, wp);
-    arb_sub_si(den_a, rho_a, 1, wp);
-    arb_mul(den_a, den_a, rho_pow, wp);
+    arb_t rho_a, rho_pow, num_a, den_a, target_cheb;
+    arb_init(rho_a); arb_init(rho_pow); arb_init(num_a); arb_init(den_a); arb_init(target_cheb);
+    arb_sqrt_ui(rho_a, 3, eb_prec);
+    arb_add_si(rho_a, rho_a, 2, eb_prec);
+    arb_mul_2exp_si(num_a, E_bern_a, 2); /* 4 * E_bern_max */
+    arb_one(target_cheb);
+    arb_mul_2exp_si(target_cheb, target_cheb, -(B + 2));
 
-    arb_set_d(num_a, ceil(pm->log2_E_bern) + 2.0); /* 4 * 2^{ceil(log2_E_bern)} */
-    arb_t two_a;
-    arb_init(two_a);
-    arb_set_si(two_a, 2);
-    arb_pow(num_a, two_a, num_a, wp);
-    arb_div(pm->cheb_err_ub, num_a, den_a, wp);
-    arf_t ub_c;
-    arf_init(ub_c);
-    arb_get_ubound_arf(ub_c, pm->cheb_err_ub, wp);
-    arb_set_arf(pm->cheb_err_ub, ub_c);
-    arf_clear(ub_c);
-    arb_clear(two_a);
-    arb_clear(rho_a); arb_clear(rho_pow); arb_clear(num_a); arb_clear(den_a);
+    while (1) {
+        arb_pow_ui(rho_pow, rho_a, (ulong)pm->M, eb_prec);
+        arb_sub_si(den_a, rho_a, 1, eb_prec);
+        arb_mul(den_a, den_a, rho_pow, eb_prec);
+        arb_div(pm->cheb_err_ub, num_a, den_a, eb_prec);
+        arf_t ub_c;
+        arf_init(ub_c);
+        arb_get_ubound_arf(ub_c, pm->cheb_err_ub, eb_prec);
+        arb_set_arf(pm->cheb_err_ub, ub_c);
+        arf_clear(ub_c);
+        if (arb_le(pm->cheb_err_ub, target_cheb))
+            break;
+        pm->M += 2;
+    }
+
+    arb_clear(c_bern_a); arb_clear(E_bern_a); arb_clear(log_E_a); arb_clear(ln2_a);
+    arb_clear(rho_a); arb_clear(rho_pow); arb_clear(num_a); arb_clear(den_a); arb_clear(target_cheb);
 
     /* Delta_floor = mu^2 / (1500 * (s+2) * (2*sqrt(2s) + 6) * M^2 * 2^{3s}) */
     arb_t denom_df, sq2s;

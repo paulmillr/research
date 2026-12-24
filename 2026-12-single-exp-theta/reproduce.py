@@ -209,7 +209,7 @@ def main():
         "Theorem 6.1", "Theorem 6.2", "Obstruction 6.3",
         "Open Problem 7.1", "Open Problem 7.2", "Open Problem 7.3",
         "TECHNICAL APPENDIX", "APPENDIX A", "APPENDIX B", "APPENDIX C", "APPENDIX D", "APPENDIX E", "APPENDIX F",
-        "179", "3967/4096", "1.3927", "8 delta_w", "16 sqrt(s + 2)", "2 e^{-9}", "kannan_vr_zero_slice_iff",
+        "190", "3967/4096", "1.3927", "8 delta_w", "16 sqrt(s + 2)", "2 e^{-9}", "kannan_vr_zero_slice_iff",
         "single_circle_finite_dft_modulus_bound",
         "certified_params_imply_linear_confinement_hyp", "O(s * (s + ln(M K J)))",
         "1500", "0.0024", "Y_quot", "r_end", "2^{-d s}", "B_draw",
@@ -220,7 +220,7 @@ def main():
         "K_near", "p_fail", "Unif(B_m(A_*, r_in))", "J_seed < j < J_hi", "J_init", "18 delta_w",
         "exp(pi i S_tot t)", "B^{3/2}", "985 / 4200", "T_Adl", "e_nocancel := B_eff + q_bits + 3",
         "|det(C Omega + D)| >= 1", "#MaxCut(W) = (1/2) #IsingMin(W)", "p_0 = tau_0 B",
-        "4.71 PiB -> 1,811.46 GiB", "0.97 PiB -> 375.75 GiB", "H_tilde", "p_snap",
+        "4.73 PiB -> 1,817.04 GiB", "0.98 PiB -> 376.90 GiB", "H_tilde", "p_snap",
         "Monte Carlo", "c_HS := lam_min(S_HS)", "H_a^{cent}", "round(g_1(0, i Y')) / 2",
         "diag(1e-971,1e971)", "F_s^{rel}", "R_bc := 4.0", "J_hi^{max}", "0.98915",
         "1 / c_HS = poly(L, B)", "Lambda / (2 Lambda)", "1.11e-16", "2.48e-16",
@@ -228,7 +228,7 @@ def main():
         "kronecker_delta_y_frobenius_quad_bound", "<= 4 * O*(2^{4s})",
         "poly(s, L, B, P)", "|zeta_k| z", "t'^t Delta_X t'",
         "J_hi^{max,det}", "B_draw^{det}", "|X_{ij}| <= 1", "r_in <= 1 / (4 |zeta_k|)",
-        "Improved O(s^3 log s)", "q_0(u_0) - q_k(u_0)", "2,012x-2,727x",
+        "Improved O(s^3 log s)", "q_0(u_0) - q_k(u_0)", "2,014x-2,730x",
         "working space per streaming", "closed-form lattice-scaling comparisons",
     )
     txt_flat = " ".join(paper_txt.split())
@@ -320,7 +320,7 @@ def main():
     f64_sync_checks = [
         ("HS_f64(s=6)", sh["hs_err"], "4.62e-15", 1e-13, False),
         ("Alg A.4 Las Vegas (s=3)", hlv["max_err"], "7.22e-16", 1e-14, True),
-        ("Thm 6.2(2) Det 1D-Grid (s=3)", hdet["max_err"], "9.46e-14", 1e-12, True),
+        ("Thm 6.2(2) Det 1D-Grid (s=3)", hdet["max_err"], "9.55e-14", 1e-12, True),
     ]
     for label, live_val, reported_tok, cap, _in_pdf in f64_sync_checks:
         assert reported_tok in paper_txt, f"Missing reported float64 token {reported_tok!r} ({label}) in main.txt"
@@ -349,16 +349,16 @@ def main():
         "Theorem 3.1", "Theorem 4.3", "Theorem 5.2", "Theorem 6.1",
         "Technical Appendix", "Appendix A", "Appendix B", "Appendix C", "Appendix D", "Appendix E", "Appendix F",
         "A.4", "B.1", "B.5", "C.1", "C.2", "C.3", "C.4", "D.1", "D.2", "D.3", "D.4", "E.1", "E.2", "E.3", "E.4", "E.5", "E.6",
-        "179", "3967/4096", "1.3927", "235.1", "1175.4", "1500", "0.0024", "1.28e-07", "0.1235",
-        "single_circle_finite_dft_modulus_bound",
+        "190", "3967/4096", "1.3927", "235.1", "1175.4", "1500", "0.0024", "1.28e-07", "0.1235",
+        "single_circle_finite_dft_modulus_bound", "f2_live_cert_kernel_verified", "checkLDLT_spd_sound",
         "kannan_vr_zero_slice_iff", "certified_params_imply_linear_confinement_hyp",
         "shared_arc_dist_sq_ge_ray_radius_sin_sq", "kronecker_delta_y_frobenius_quad_bound",
         "Uniform det., ALL 4s", "polyLB", "2O(s log s) M(B) log B",
         "Wunit", "3 (Na + 1)", "2 Na + 1", "4 π Q0", "cos((2k + 1)", "tk = -Yk",
         "16 (2 KY + 1)", "16 s3", "4224.2", "1160.8", "0.010864", "R2 - (s - 1)",
-        "sgn = +1 if", "0.9952", "2,012", "2,727", "Jseed < j < Jhi", "Jinit",
+        "sgn = +1 if", "0.9952", "2,014", "2,730", "Jseed < j < Jhi", "Jinit",
         "985 / 4200", "TAdl", "enocancel", "det(C", "Given ANY Siegel-reduced",
-        "4.71 PiB", "1,811.46 GiB", "0.97 PiB", "375.75 GiB", "Monte Carlo",
+        "4.73 PiB", "1,817.04 GiB", "0.98 PiB", "376.90 GiB", "Monte Carlo",
         "0.00025", "diag(1e-971,1e971)", "4/8 cosets underflow",
         "Calculation of partition functions", "Some simplified NP-complete",
         "0.98915", "Fsrel", "Rbc := 4.0", "1.11e-16", "2.48e-16", "7.22e-16", "0.85",
@@ -379,9 +379,9 @@ def main():
     )
 
     if args.witness:
-        print("WITNESS SMOKE TEST, GUARDRAIL REGRESSIONS & PDF PARITY CHECKS PASSED (run without --witness for full Table 2 run).")
+        print("WITNESS SMOKE TEST, GUARDRAIL REGRESSIONS & PDF TOKEN/LENGTH SMOKE CHECKS PASSED (run without --witness for full Table 2 run).")
     else:
-        print("FULL PROTOTYPE, EXACT-REGRESSION, GUARDRAIL & PDF PARITY CHECKS PASSED.")
+        print("FULL PROTOTYPE, EXACT-REGRESSION, GUARDRAIL & PDF TOKEN/LENGTH SMOKE CHECKS PASSED.")
 
 
 if __name__ == "__main__":

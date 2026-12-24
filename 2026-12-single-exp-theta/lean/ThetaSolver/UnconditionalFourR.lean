@@ -5,12 +5,12 @@ import Mathlib.Data.ZMod.Basic
 import Mathlib.Data.Nat.Choose.Sum
 
 /-!
-# UnconditionalFourR: Unconditional `O*(2^{4r})` Multi-Translate Gaussian Summation
+# UnconditionalFourR: Algebraic & Combinatorial Cores for Theorem 1.1 (`O*(2^{4r})`)
 
 Machine-checked Lean 4 formalization (zero `sorry`, zero `admit`, zero `native_decide`,
-standard axioms only) of all five core theorems establishing strictly unconditional
-deterministic `O*(2^{4r})`-time, `O*(2^{2r})`-space rank-`r` quadratic-phase lattice
-Gaussian summation:
+standard axioms only) of the algebraic, lattice-embedding, and combinatorial cores
+underlying Theorem 1.1 (the end-to-end Gaussian-summation algorithm and complexity model
+appear in Appendix B.1):
 
 1. **Parity-Absorbed Real-Only Collapse** (`parity_phase_const_lambda0`,
    `parity_phase_const_lambda1`, `int_parity_equiv`):
@@ -256,7 +256,7 @@ lemma parity_eq_iff_even_sub (z₁ z₂ : Fin m → ℤ) :
       rw [Int.cast_sub, this, sub_self]
     have hdvd : ((2 : ℕ) : ℤ) ∣ z₁ i - z₂ i := by
       rwa [← ZMod.intCast_zmod_eq_zero_iff_dvd]
-    simpa using hdvd
+    norm_cast at hdvd
   · intro h
     ext i
     rcases h i with ⟨k, hk⟩
@@ -594,7 +594,6 @@ theorem tie_count_quadratic_identity {m : ℕ}
   have hp_term : t p * t (p + p) = t p := by simp [hpp, ht0]
   have hmain := hbij p
   rw [← hsum1, ← hsum2] at hmain
-  dsimp only at hmain
   rw [h0_term, hp_term, hfilt] at hmain
   omega
 
@@ -667,29 +666,29 @@ here `3^125 = 4.36e59 > 2^198 = 4.01e59`, giving `logb 2 3 > 1.584` and `2*logb 
 lemma logb2_three_gt : (1584 / 1000 : ℝ) < Real.logb 2 3 := by
   have h2 : (1 : ℝ) < 2 := by norm_num
   rw [Real.lt_logb_iff_rpow_lt h2 (by norm_num : (0 : ℝ) < 3)]
-  have hpow : ((2 : ℝ) ^ (198 : ℕ)) < ((3 : ℝ) ^ (125 : ℕ)) := by norm_num
-  have h1 : (2 : ℝ) ^ (1584 / 1000 : ℝ) = ((2 : ℝ) ^ (198 : ℕ)) ^ ((125 : ℝ)⁻¹) := by
-    rw [← Real.rpow_natCast, ← Real.rpow_mul (by norm_num : (0 : ℝ) ≤ 2)]
-    norm_num
-  have h2' : (3 : ℝ) = ((3 : ℝ) ^ (125 : ℕ)) ^ ((125 : ℝ)⁻¹) := by
-    rw [← Real.rpow_natCast, ← Real.rpow_mul (by norm_num : (0 : ℝ) ≤ 3)]
-    norm_num
-  rw [h1, h2']
-  exact Real.rpow_lt_rpow (by positivity) hpow (by norm_num)
+  have hrp : ∀ {a b : ℝ} {m n : ℕ}, 0 < a → 0 < b → 0 < n → a ^ m < b ^ n → a ^ ((m : ℝ) / n) < b := by
+    intro a b m n ha hb hn h
+    have hn' : (0 : ℝ) < n := Nat.cast_pos.mpr hn
+    have h1 := Real.rpow_lt_rpow (pow_nonneg ha.le m) h (inv_pos.mpr hn')
+    rw [← Real.rpow_natCast, ← Real.rpow_mul ha.le, ← Real.rpow_natCast, ← Real.rpow_mul hb.le,
+      mul_inv_cancel₀ hn'.ne', Real.rpow_one, ← div_eq_mul_inv] at h1
+    exact h1
+  have h := hrp (m := 198) (n := 125) (by norm_num : (0 : ℝ) < 2) (by norm_num : (0 : ℝ) < 3) (by norm_num) (by norm_num)
+  rwa [show ((198 : ℕ) : ℝ) / (125 : ℕ) = (1584 / 1000 : ℝ) by norm_num] at h
 
 lemma logb2_twelve_lt : Real.logb 2 12 < (359 / 100 : ℝ) := by
   have h2 : (1 : ℝ) < 2 := by norm_num
   have hlt1 : Real.logb 2 12 < (61 / 17 : ℝ) := by
     rw [Real.logb_lt_iff_lt_rpow h2 (by norm_num : (0 : ℝ) < 12)]
-    have hpow : ((12 : ℝ) ^ (17 : ℕ)) < ((2 : ℝ) ^ (61 : ℕ)) := by norm_num
-    have h1 : (12 : ℝ) = ((12 : ℝ) ^ (17 : ℕ)) ^ ((17 : ℝ)⁻¹) := by
-      rw [← Real.rpow_natCast, ← Real.rpow_mul (by norm_num : (0 : ℝ) ≤ 12)]
-      norm_num
-    have h2' : (2 : ℝ) ^ (61 / 17 : ℝ) = ((2 : ℝ) ^ (61 : ℕ)) ^ ((17 : ℝ)⁻¹) := by
-      rw [← Real.rpow_natCast, ← Real.rpow_mul (by norm_num : (0 : ℝ) ≤ 2)]
-      norm_num
-    rw [h1, h2']
-    exact Real.rpow_lt_rpow (by positivity) hpow (by norm_num)
+    have hrp : ∀ {a b : ℝ} {m n : ℕ}, 0 < a → 0 < b → 0 < m → a ^ m < b ^ n → a < b ^ ((n : ℝ) / m) := by
+      intro a b m n ha hb hm h
+      have hm' : (0 : ℝ) < m := Nat.cast_pos.mpr hm
+      have h1 := Real.rpow_lt_rpow (pow_nonneg ha.le m) h (inv_pos.mpr hm')
+      rw [← Real.rpow_natCast, ← Real.rpow_mul ha.le, ← Real.rpow_natCast, ← Real.rpow_mul hb.le,
+        mul_inv_cancel₀ hm'.ne', Real.rpow_one, ← div_eq_mul_inv] at h1
+      exact h1
+    have h := hrp (m := 17) (n := 61) (by norm_num : (0 : ℝ) < 12) (by norm_num : (0 : ℝ) < 2) (by norm_num) (by norm_num)
+    rwa [show ((61 : ℕ) : ℝ) / (17 : ℕ) = (61 / 17 : ℝ) by norm_num] at h
   linarith
 
 /-- **Quantitative Unconditional Gain at Rank `r = 41`:**
@@ -709,5 +708,16 @@ theorem unconditional_rank41_gain :
   have h3 := logb2_three_gt
   have h12 := logb2_twelve_lt
   refine ⟨?_, ?_, ?_⟩ <;> linarith
+
+/-- Non-vacuity witness: the standard rank-1 integer lattice `ℤ ↪ ℝ` inhabits `EmbeddedLattice`. -/
+def EmbeddedLattice.standardUnit : EmbeddedLattice 1 ℝ where
+  embed :=
+    { toFun := fun z => (z 0 : ℝ)
+      map_zero' := by simp
+      map_add' := fun x y => by simp }
+  inj := fun x y h => by
+    funext i
+    fin_cases i
+    exact Int.cast_injective h
 
 end UnconditionalFourR

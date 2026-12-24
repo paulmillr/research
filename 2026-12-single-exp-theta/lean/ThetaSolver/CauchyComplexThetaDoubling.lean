@@ -167,11 +167,12 @@ theorem mod2r_shell_packing_distinct
 
 /-- Exact Siegel Corner Phase-Inversion Identity (`Obs 2.3(1-2)` Part A):
     At the Siegel fundamental-domain corner `ω = 1/2 + i √3 / 2 = e^{iπ/3} ∈ F_1`,
-    modular inversion + conjugation forces `conj(θ_0(0, ω)) = e^{-iπ/12} θ_0(0, ω)`, so
-    `θ_0(0, ω) = r * e^{iπ/24}` (`r > 0`). We prove identically for every `r : ℝ`:
+    Algebraic phase-exponential identity underlying `Obs 2.3(1)` (the modular inversion
+    `conj(θ_0(0, ω)) = e^{-iπ/12} θ_0(0, ω)` and positivity `Re θ_0(0, ω) > 0` yielding
+    `θ_0(0, ω) = r * e^{iπ/24}` are proved analytically in Appendix B.5(1)). Here we verify
+    identically for every `r : ℝ`:
     (1) `star (r * exp (i * π / 24)) = exp (-i * π / 12) * (r * exp (i * π / 24))`, and
-    (2) `(r * exp (i * π / 24)) ^ 24 = -(r ^ 24 : ℂ)` — exact `180°` sign inversion on `ω I_24`
-        relative to the `+1` predicted by the mod-4 near-tie sum `S_0(λ_1^2) = {0}`! -/
+    (2) `(r * exp (i * π / 24)) ^ 24 = -(r ^ 24 : ℂ)`. -/
 theorem siegel_corner_phase_pi_over_24 (r : ℝ) :
     let z : ℂ := (r : ℂ) * Complex.exp ((Real.pi / 24 : ℝ) * Complex.I)
     star z = Complex.exp ((-(Real.pi / 12) : ℝ) * Complex.I) * z ∧
@@ -235,14 +236,13 @@ private lemma hkzInvVec_sq_sum (k : ℕ) :
     rw [mul_pow, hpow, h94]
     ring
 
-/-- Universal HKZ Upper-Triangular Inverse Exponential Growth Theorem (`Obs 2.3(1-2)` Part B):
-    On the HKZ-reduced Siegel matrix `Y = Rᵀ R ∈ F_s` (`R_{ii} = 1`, `R_{ij} = -1/2` for `i < j`,
-    `det Y = 1`, `λ_1^2(Y) = 1`, all GSO lengths `‖b_i*‖ = 1`), the exact solution `u = R⁻ᵀ e_0`
-    satisfies:
+/-- Exact Recurrence & Squared-Norm Identity for the HKZ Inverse Vector (`Obs 2.3(2)`):
+    For the upper-triangular matrix `R` (`R_{ii} = 1`, `R_{ij} = -1/2` for `i < j`; `Y = Rᵀ R` is
+    HKZ-reduced and outside classical Minkowski `F_s` for `s ≥ 3`, see Appendix B.5(2)), this
+    theorem proves the pure algebraic recurrence and closed-form squared norm of `u = R⁻ᵀ e_0`:
     (1) `u_0 = 1` and `u_{k+1} - (1/2) ∑_{j ≤ k} u_j = 0` for every `k : ℕ` (i.e. `Rᵀ u = e_0`);
-    (2) Exact squared norm `∑_{j < s} u_j^2 = 1 + (1/5) * ((9/4)^(s - 1) - 1)` for every `s ≥ 1`,
-        proving exact `Θ((9/4)^s) = Θ(2^{1.170 s})` collapse of the `X`-homotopy analyticity strip
-        `Y + (Im t) * ((1/2) e_0 e_0ᵀ) ≻ 0`. -/
+    (2) `∑_{j < s} u_j^2 = 1 + (1/5) * ((9/4)^(s - 1) - 1)` for every `s ≥ 1`.
+    The HKZ-reduction verification and resulting `X`-homotopy strip collapse are in Appendix B.5(2). -/
 theorem hkz_upper_tri_inverse_exp_growth (s : ℕ) (hs : 1 ≤ s) :
     hkzInvVec 0 = 1 ∧
     (∀ k : ℕ, hkzInvVec (k + 1) - (1 / 2 : ℝ) * ∑ j ∈ Finset.range (k + 1), hkzInvVec j = 0) ∧

@@ -5,11 +5,39 @@
 #include <string.h>
 #include <flint/arf.h>
 #include <flint/fmpq_vec.h>
+#include <flint/fmpz_vec.h>
 #include <flint/mag.h>
 
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+
+static int s2_clamp_threads(slong work)
+{
+#ifdef _OPENMP
+    int mt = omp_get_max_threads();
+    if (work < 1) return 1;
+    return (work < (slong)mt) ? (int)work : mt;
+#else
+    (void)work;
+    return 1;
+#endif
+}
+
+/* Internal Stage-2 cached-exponential helpers defined in src/doubling.c */
+extern void theta_exp_stepper_init(
+    fmpz *e_cur, arb_ptr m_cur, const fmpq *d,
+    slong n_cosets, slong k_init, slong exp_prec, slong init_prec);
+extern void theta_exp_stepper_step_down(
+    fmpz *e_cur, arb_ptr m_cur, slong n_cosets, slong exp_prec);
+extern int theta_doubling_step_scalar_cached_exp(
+    acb_ptr G_out, acb_srcptr g0_in, acb_srcptr gz_in,
+    const fmpq *d0, const fmpq *dz, const fmpq_t d_max,
+    const fmpq_t gap, const fmpq *gap_per_coset,
+    const fmpz *e0_lv, arb_srcptr m0_lv, const fmpz *ez_lv, arb_srcptr mz_lv,
+    slong exp_prec, const acb_t tau_c_scalar,
+    slong s, slong prec, slong L_bits, slong B_bits, int allow_fwht,
+    theta_doubling_stats_t *stats);
 
 /* ============================================================================
  * Internal Exact Phase Helpers (shared logic with Stage 1)
@@ -117,7 +145,7 @@ static void s2_eval_exp_i_pi_fmpq(acb_t out, const fmpq_t phase_q, slong shift_p
  * Evaluates sqrt(-G) * i when Re(G) < 0 to stay 180 deg away from the negative-real branch cut. */
 static int s2_sqrt_lock_inv4(acb_t w_out, const acb_t G, const acb_t hint, slong prec)
 {
-    if (acb_contains_zero(G))
+    if (acb_contains_zero(G) || acb_contains_zero(hint))
         return 0;
 
     if (arf_sgn(arb_midref(acb_realref(G))) < 0) {
@@ -131,26 +159,27 @@ static int s2_sqrt_lock_inv4(acb_t w_out, const acb_t G, const acb_t hint, slong
         acb_sqrt(w_out, G, prec);
     }
 
+    const slong chk_prec = (prec < 128) ? prec : 128;
     arb_t dot, t1, t2, aw, ah, rhs;
     arb_init(dot); arb_init(t1); arb_init(t2);
     arb_init(aw); arb_init(ah); arb_init(rhs);
 
-    arb_mul(t1, acb_realref(w_out), acb_realref(hint), prec);
-    arb_mul(t2, acb_imagref(w_out), acb_imagref(hint), prec);
-    arb_add(dot, t1, t2, prec);
+    arb_mul(t1, acb_realref(w_out), acb_realref(hint), chk_prec);
+    arb_mul(t2, acb_imagref(w_out), acb_imagref(hint), chk_prec);
+    arb_add(dot, t1, t2, chk_prec);
 
     if (arb_is_negative(dot)) {
         acb_neg(w_out, w_out);
         arb_neg(dot, dot);
     }
 
-    acb_abs(aw, w_out, prec);
-    acb_abs(ah, hint, prec);
-    arb_mul(rhs, aw, ah, prec);
-    arb_mul_si(rhs, rhs, 3, prec);
+    acb_abs(aw, w_out, chk_prec);
+    acb_abs(ah, hint, chk_prec);
+    arb_mul(rhs, aw, ah, chk_prec);
+    arb_mul_si(rhs, rhs, 3, chk_prec);
     arb_mul_2exp_si(rhs, rhs, -2); /* (3/4) * |w| * |hint| */
 
-    int ok = arb_ge(dot, rhs);
+    int ok = arb_is_positive(dot) && arb_ge(dot, rhs);
 
     arb_clear(dot); arb_clear(t1); arb_clear(t2);
     arb_clear(aw); arb_clear(ah); arb_clear(rhs);
@@ -161,9 +190,12 @@ static int s2_sqrt_lock_inv4(acb_t w_out, const acb_t G, const acb_t hint, slong
  * Algorithm A.4 Step 4(d): Stage 2 Single Scalar Pass (K=1, d=1, P_hi bits)
  * ============================================================================ */
 
-int theta_stage2_scalar_pass(
+int theta_stage2_scalar_pass_cached(
     acb_ptr g0_out,
     acb_ptr gz_out,
+    fmpz *e_k0_out,             /* length 2^s (optional): cached k=0 exp(-pi*d_base) exponent */
+    arb_ptr m_k0_out,           /* length 2^s (optional): cached k=0 exp(-pi*d_base) mantissa */
+    int *k0_cached_out,         /* set to 1 iff e_k0_out/m_k0_out populated at >= P_hi bits */
     const fmpq_mat_t X_k,
     const fmpq_mat_t Y_k,
     const fmpq *u_k,
@@ -180,7 +212,9 @@ int theta_stage2_scalar_pass(
     const slong s = nv->s;
     const slong n_cosets = nv->n_cosets;
     const int is_shifted = (gz_out != NULL && hints_z != NULL && u_k != NULL);
+    const int want_k0 = (e_k0_out != NULL && m_k0_out != NULL);
 
+    if (k0_cached_out != NULL) *k0_cached_out = 0;
     if (J_hi < J_seed) J_hi = J_seed;
 
     /* Precompute exact leading phases */
@@ -198,16 +232,27 @@ int theta_stage2_scalar_pass(
     }
     fmpq_clear(lin_t);
 
-    /* Exact lam_1^2(Y_k) */
+    /* Exact lam_1^2(Y_k) and max_d_bits for initial exponential precision pad */
     fmpq_t lam1_sq;
     fmpq_init(lam1_sq);
     fmpq_mul_2exp(lam1_sq, nv->d0 + 1, 2);
-    for (slong a = 2; a < n_cosets; a++) {
-        fmpq_t c;
-        fmpq_init(c);
-        fmpq_mul_2exp(c, nv->d0 + a, 2);
-        if (fmpq_cmp(c, lam1_sq) < 0) fmpq_set(lam1_sq, c);
-        fmpq_clear(c);
+    slong max_d_bits = 1;
+    for (slong a = 0; a < n_cosets; a++) {
+        if (a >= 2) {
+            fmpq_t c;
+            fmpq_init(c);
+            fmpq_mul_2exp(c, nv->d0 + a, 2);
+            if (fmpq_cmp(c, lam1_sq) < 0) fmpq_set(lam1_sq, c);
+            fmpq_clear(c);
+        }
+        if (!fmpq_is_zero(nv->d0 + a)) {
+            slong b = (slong)fmpz_bits(fmpq_numref(nv->d0 + a)) - (slong)fmpz_bits(fmpq_denref(nv->d0 + a)) + 2;
+            if (b > max_d_bits) max_d_bits = b;
+        }
+        if (is_shifted && !fmpq_is_zero(nv->dz + a)) {
+            slong b = (slong)fmpz_bits(fmpq_numref(nv->dz + a)) - (slong)fmpz_bits(fmpq_denref(nv->dz + a)) + 2;
+            if (b > max_d_bits) max_d_bits = b;
+        }
     }
 
     acb_ptr cur_0 = _acb_vec_init(n_cosets);
@@ -215,11 +260,11 @@ int theta_stage2_scalar_pass(
     acb_ptr cur_z = is_shifted ? _acb_vec_init(n_cosets) : NULL;
     acb_ptr G_z   = is_shifted ? _acb_vec_init(n_cosets) : NULL;
 
-    /* Initialize at top level J_hi from unique shortest vectors + certified tail ball error */
+    /* Initialize at top level J_hi from unique shortest vectors + certified 128-bit scalar tail bound */
     arb_t tail_err;
     arb_init(tail_err);
-    theta_top_tail_bound(tail_err, s, J_hi, 1.0, nv->gap_0, lam1_sq, P_hi);
-    #pragma omp parallel for schedule(static) if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 8)
+    theta_top_tail_bound(tail_err, s, J_hi, 1.0, nv->gap_0, lam1_sq, 128);
+    #pragma omp parallel for schedule(static) num_threads(s2_clamp_threads(n_cosets)) if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 4)
     for (slong a = 0; a < n_cosets; a++) {
         if (a == 0) {
             acb_one(cur_0 + 0);
@@ -230,14 +275,26 @@ int theta_stage2_scalar_pass(
         acb_add_error_arb(cur_0 + a, tail_err);
     }
     if (is_shifted) {
-        theta_top_tail_bound(tail_err, s, J_hi, 1.0, nv->gap_z, lam1_sq, P_hi);
-        #pragma omp parallel for schedule(static) if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 8)
+        theta_top_tail_bound(tail_err, s, J_hi, 1.0, nv->gap_z, lam1_sq, 128);
+        #pragma omp parallel for schedule(static) num_threads(s2_clamp_threads(n_cosets)) if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 4)
         for (slong a = 0; a < n_cosets; a++) {
             s2_eval_exp_i_pi_fmpq(cur_z + a, qXz + a, J_hi, P_hi);
             acb_add_error_arb(cur_z + a, tail_err);
         }
     }
     arb_clear(tail_err);
+
+    /* Top-down O(2^s * B) arb_sqrt exponential stepper state (lazily initialized on first
+     * non-collapsed level, reusing caller's e_k0_out/m_k0_out in-place when provided). */
+    const slong exp_prec = P_hi + J_hi + 64;
+    const int own_e0 = !(want_k0 && !is_shifted);
+    const int own_ez = is_shifted && !want_k0;
+    fmpz *e0_cur   = own_e0 ? _fmpz_vec_init(n_cosets) : e_k0_out;
+    arb_ptr m0_cur = own_e0 ? _arb_vec_init(n_cosets)  : m_k0_out;
+    fmpz *ez_cur   = is_shifted ? (own_ez ? _fmpz_vec_init(n_cosets) : e_k0_out) : NULL;
+    arb_ptr mz_cur = is_shifted ? (own_ez ? _arb_vec_init(n_cosets)  : m_k0_out) : NULL;
+    int exp0_inited = 0;
+    int expz_inited = 0;
 
     /* Backward scalar pass j = J_hi - 1 down to 0 */
     int ok = 1;
@@ -248,22 +305,49 @@ int theta_stage2_scalar_pass(
         acb_one(tau_c);
         acb_mul_2exp_si(tau_c, tau_c, j + 1);
 
-        if (theta_doubling_step_scalar_gap(
-                G_0, cur_0, NULL, nv->d0, NULL, nv->d_max_0, nv->gap_0, nv->gap_0_per_coset,
-                tau_c, s, P_hi, L_bits, B_bits, 1, stats) != 0) {
-            ok = 0;
-            break;
-        }
-        if (is_shifted) {
-            if (theta_doubling_step_scalar_gap(
-                    G_z, cur_0, cur_z, nv->d0, nv->dz, nv->d_max_z, nv->gap_z, nv->gap_z_per_coset,
+        /* Try Tier 0 Parallelogram-Gap O(2^s) collapse before initializing exp stepper */
+        int collapsed0 = (theta_doubling_gap_collapse_batch(
+                              G_0, cur_0, NULL, nv->gap_0, tau_c, s, 1, P_hi, stats) == 0);
+        if (!collapsed0) {
+            if (!exp0_inited) {
+                slong init_prec = exp_prec + max_d_bits + (j + 1) + 32;
+                theta_exp_stepper_init(e0_cur, m0_cur, nv->d0, n_cosets, j + 1, exp_prec, init_prec);
+                exp0_inited = 1;
+            }
+            if (theta_doubling_step_scalar_cached_exp(
+                    G_0, cur_0, NULL, nv->d0, NULL, nv->d_max_0, NULL, nv->gap_0_per_coset,
+                    e0_cur, m0_cur, NULL, NULL, exp_prec,
                     tau_c, s, P_hi, L_bits, B_bits, 1, stats) != 0) {
                 ok = 0;
                 break;
             }
         }
 
-        #pragma omp parallel if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 8)
+        if (is_shifted) {
+            int collapsedz = (theta_doubling_gap_collapse_batch(
+                                  G_z, cur_0, cur_z, nv->gap_z, tau_c, s, 1, P_hi, stats) == 0);
+            if (!collapsedz) {
+                if (!exp0_inited) {
+                    slong init_prec = exp_prec + max_d_bits + (j + 1) + 32;
+                    theta_exp_stepper_init(e0_cur, m0_cur, nv->d0, n_cosets, j + 1, exp_prec, init_prec);
+                    exp0_inited = 1;
+                }
+                if (!expz_inited) {
+                    slong init_prec = exp_prec + max_d_bits + (j + 1) + 32;
+                    theta_exp_stepper_init(ez_cur, mz_cur, nv->dz, n_cosets, j + 1, exp_prec, init_prec);
+                    expz_inited = 1;
+                }
+                if (theta_doubling_step_scalar_cached_exp(
+                        G_z, cur_0, cur_z, nv->d0, nv->dz, nv->d_max_z, NULL, nv->gap_z_per_coset,
+                        e0_cur, m0_cur, ez_cur, mz_cur, exp_prec,
+                        tau_c, s, P_hi, L_bits, B_bits, 1, stats) != 0) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+
+        #pragma omp parallel num_threads(s2_clamp_threads(n_cosets)) if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 4)
         {
             acb_t lead_hint;
             acb_init(lead_hint);
@@ -307,11 +391,33 @@ int theta_stage2_scalar_pass(
             }
             acb_clear(lead_hint);
         }
+
+        /* Step exponentials downward k = j + 1 -> j via O(2^s * B) arb_sqrt */
+        if (ok) {
+            if (exp0_inited && (j > 0 || (want_k0 && !is_shifted))) {
+                theta_exp_stepper_step_down(e0_cur, m0_cur, n_cosets, exp_prec);
+            }
+            if (is_shifted && expz_inited && (j > 0 || want_k0)) {
+                theta_exp_stepper_step_down(ez_cur, mz_cur, n_cosets, exp_prec);
+            }
+        }
     }
 
     if (ok) {
         if (g0_out != NULL) _acb_vec_set(g0_out, cur_0, n_cosets);
         if (is_shifted) _acb_vec_set(gz_out, cur_z, n_cosets);
+        if (k0_cached_out != NULL && want_k0) {
+            *k0_cached_out = is_shifted ? expz_inited : exp0_inited;
+        }
+    }
+
+    if (own_e0) {
+        _fmpz_vec_clear(e0_cur, n_cosets);
+        _arb_vec_clear(m0_cur, n_cosets);
+    }
+    if (own_ez) {
+        _fmpz_vec_clear(ez_cur, n_cosets);
+        _arb_vec_clear(mz_cur, n_cosets);
     }
 
     acb_clear(tau_c);
@@ -326,6 +432,28 @@ int theta_stage2_scalar_pass(
     fmpq_clear(lam1_sq);
 
     return ok ? 0 : -1;
+}
+
+int theta_stage2_scalar_pass(
+    acb_ptr g0_out,
+    acb_ptr gz_out,
+    const fmpq_mat_t X_k,
+    const fmpq_mat_t Y_k,
+    const fmpq *u_k,
+    const theta_node_voronoi_t *nv,
+    acb_srcptr hints_0,
+    acb_srcptr hints_z,
+    slong J_seed,
+    slong J_hi,
+    slong P_hi,
+    slong L_bits,
+    slong B_bits,
+    theta_doubling_stats_t *stats)
+{
+    return theta_stage2_scalar_pass_cached(
+        g0_out, gz_out, NULL, NULL, NULL,
+        X_k, Y_k, u_k, nv, hints_0, hints_z,
+        J_seed, J_hi, P_hi, L_bits, B_bits, stats);
 }
 
 /* ============================================================================
@@ -435,18 +563,21 @@ void theta_stage2_centered_factor(
     arb_clear(pi_val); arb_clear(re_exp); arb_clear(sc_re);
 }
 
-int theta_stage2_finalize_output(
+int theta_stage2_finalize_output_cached(
     theta_output_t *out,
     acb_srcptr g_red_zprime,
     const theta_stage0_t *st,
     const theta_input_t *in,
     const arb_t cheb_err_ub,
+    const fmpz *e_k0_cached,    /* optional length 2^s cached exp(-pi*d_base) exponent */
+    arb_srcptr m_k0_cached,     /* optional length 2^s cached exp(-pi*d_base) mantissa */
     slong P_hi,
     slong B_target)
 {
     const slong s = st->s;
     const slong n_cosets = st->n_cosets;
     const slong out_prec = B_target + 32;
+    const int has_cached_k0 = (e_k0_cached != NULL && m_k0_cached != NULL);
 
     /* Exact w^T Y^{-1} w for raw_log_scale = pi * (w^T Y^{-1} w - d_a) */
     fmpq_t wyinvw;
@@ -478,9 +609,11 @@ int theta_stage2_finalize_output(
     else
         acb_one(phi_qp);
 
-    arb_t pi_val, d_arb, damp, scale_q;
-    arb_init(pi_val); arb_init(d_arb); arb_init(damp); arb_init(scale_q);
-    arb_const_pi(pi_val, P_hi);
+    arb_t pi_val;
+    arb_init(pi_val);
+    /* When k=0 exp is cached, pi_val is only needed at out_prec for raw_log_scale
+     * (hitting FLINT's TLS cache from theta_exp_stepper_init!). */
+    arb_const_pi(pi_val, has_cached_k0 ? out_prec : P_hi);
 
     const fmpq *d_base = st->has_shift ? st->dz : st->d0;
     double max_rad_g = 0.0;
@@ -493,14 +626,14 @@ int theta_stage2_finalize_output(
     mag_init(target_mag);
     mag_set_ui_2exp_si(target_mag, 1, -B_target);
 
-    #pragma omp parallel if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 8)
+    #pragma omp parallel num_threads(s2_clamp_threads(n_cosets)) if (!omp_in_parallel() && P_hi >= 4096 && n_cosets >= 4)
     {
         acb_t g_val, t_val;
-        arb_t l_darb, l_damp, l_scq;
+        arb_t l_darb, l_damp;
         fmpq_t diff_sc;
         mag_t rad_re, rad_im, rad_tot;
         acb_init(g_val); acb_init(t_val);
-        arb_init(l_darb); arb_init(l_damp); arb_init(l_scq);
+        arb_init(l_darb); arb_init(l_damp);
         fmpq_init(diff_sc);
         mag_init(rad_re); mag_init(rad_im); mag_init(rad_tot);
 
@@ -517,8 +650,8 @@ int theta_stage2_finalize_output(
                 acb_add_error_arb(g_val, cheb_err_ub);
 
             /* Multiply by phi_qp * (-1)^{a_red^T k_qp} */
-            acb_mul(g_val, g_val, phi_qp, P_hi);
             if (st->has_shift) {
+                acb_mul(g_val, g_val, phi_qp, P_hi);
                 int parity = 0;
                 for (slong i = 0; i < s; i++) {
                     if (((a_red >> i) & 1) && fmpz_is_odd(st->k_qp + i))
@@ -528,16 +661,26 @@ int theta_stage2_finalize_output(
             }
 
             /* theta_tilde[a_orig] = exp(-pi * d_a) * g_val */
-            arb_set_fmpq(l_darb, d_base + a_red, P_hi);
-            arb_mul(l_damp, l_darb, pi_val, P_hi);
-            arb_neg(l_damp, l_damp);
-            arb_exp(l_damp, l_damp, P_hi);
-            acb_mul_arb(t_val, g_val, l_damp, P_hi);
+            if (has_cached_k0) {
+                arb_set_round(l_damp, m_k0_cached + a_red, P_hi);
+                acb_mul_arb(t_val, g_val, l_damp, P_hi);
+                acb_mul_2exp_fmpz(t_val, t_val, e_k0_cached + a_red);
+            } else {
+                arb_set_fmpq(l_darb, d_base + a_red, P_hi);
+                arb_mul(l_damp, l_darb, pi_val, P_hi);
+                arb_neg(l_damp, l_damp);
+                arb_exp(l_damp, l_damp, P_hi);
+                acb_mul_arb(t_val, g_val, l_damp, P_hi);
+            }
 
-            /* raw_log_scale = pi * (w^T Y^{-1} w - d_a) */
+            /* raw_log_scale = pi * (w^T Y^{-1} w - d_a) using O(B) fmpz scaling */
             fmpq_sub(diff_sc, wyinvw, d_base + a_red);
-            arb_set_fmpq(l_scq, diff_sc, out_prec);
-            arb_mul(out->raw_log_scale + a_orig, l_scq, pi_val, out_prec);
+            if (fmpq_is_zero(diff_sc)) {
+                arb_zero(out->raw_log_scale + a_orig);
+            } else {
+                arb_mul_fmpz(out->raw_log_scale + a_orig, pi_val, fmpq_numref(diff_sc), out_prec);
+                arb_div_fmpz(out->raw_log_scale + a_orig, out->raw_log_scale + a_orig, fmpq_denref(diff_sc), out_prec);
+            }
 
             acb_set_round(out->g + a_orig, g_val, out_prec);
             acb_set_round(out->theta_tilde + a_orig, t_val, out_prec);
@@ -572,7 +715,7 @@ int theta_stage2_finalize_output(
         }
 
         acb_clear(g_val); acb_clear(t_val);
-        arb_clear(l_darb); arb_clear(l_damp); arb_clear(l_scq);
+        arb_clear(l_darb); arb_clear(l_damp);
         fmpq_clear(diff_sc);
         mag_clear(rad_re); mag_clear(rad_im); mag_clear(rad_tot);
     }
@@ -583,9 +726,22 @@ int theta_stage2_finalize_output(
     out->diag.max_out_log2_rad_tilde = max_log2_tilde;
 
     mag_clear(target_mag);
-    arb_clear(pi_val); arb_clear(d_arb); arb_clear(damp); arb_clear(scale_q);
+    arb_clear(pi_val);
     acb_clear(phi_qp);
     fmpq_clear(wyinvw);
 
     return prec_ok ? 0 : -1;
+}
+
+int theta_stage2_finalize_output(
+    theta_output_t *out,
+    acb_srcptr g_red_zprime,
+    const theta_stage0_t *st,
+    const theta_input_t *in,
+    const arb_t cheb_err_ub,
+    slong P_hi,
+    slong B_target)
+{
+    return theta_stage2_finalize_output_cached(
+        out, g_red_zprime, st, in, cheb_err_ub, NULL, NULL, P_hi, B_target);
 }

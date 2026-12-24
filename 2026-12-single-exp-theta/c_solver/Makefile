@@ -42,6 +42,7 @@ CORE_SRCS := \
 	src/stage2_interp.c \
 	src/all_chars.c \
 	src/solver.c \
+	src/cert.c \
 	src/c_api.c
 
 CORE_OBJS   := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
@@ -63,7 +64,8 @@ TEST_BINS := \
 	$(BUILD_DIR)/test_stream_pc \
 	$(BUILD_DIR)/test_all_chars \
 	$(BUILD_DIR)/test_table2 \
-	$(BUILD_DIR)/test_differential
+	$(BUILD_DIR)/test_differential \
+	$(BUILD_DIR)/test_cert_adversarial
 
 DIST_FILES := \
 	LICENSE \
@@ -76,10 +78,13 @@ DIST_FILES := \
 	src/main.c \
 	examples/example_basic.c \
 	python/thetasolver.py \
+	verify_cert.py \
+	cert_to_lean.py \
 	bench/bench_vs_flint.c \
+	bench/reproduce_ladder.py \
 	$(patsubst $(BUILD_DIR)/%,tests/%.c,$(TEST_BINS))
 
-.PHONY: all lib shared cli example test test-python bench install uninstall dist clean
+.PHONY: all lib shared cli example test test-python test-cert ladder bench install uninstall dist clean
 
 all: lib shared cli example $(TEST_BINS) $(BENCH_BIN)
 
@@ -124,7 +129,13 @@ $(BENCH_BIN): bench/bench_vs_flint.c $(LIB_A) include/theta_solver.h | $(BUILD_D
 test-python: shared
 	python3 -B python/thetasolver.py
 
-test: $(TEST_BINS) test-python
+test-cert: cli
+	python3 -B verify_cert.py --self-test
+
+ladder: cli
+	python3 -B bench/reproduce_ladder.py --max-rung $(if $(LADDER_MAX),$(LADDER_MAX),1Mdec) --threads $(if $(THREADS),$(THREADS),8) $(if $(FLINT_MAX_BITS),--flint-max-bits $(FLINT_MAX_BITS),)
+
+test: $(TEST_BINS) test-python test-cert
 	@for bin in $(TEST_BINS); do \
 		echo "=== Running $$bin ==="; \
 		$$bin || exit 1; \

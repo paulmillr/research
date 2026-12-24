@@ -276,7 +276,7 @@ def cartan_inner_bits(
         raise ValueError(kappa_mode)
 
     log2_E0 = exact_shell_log2_E(s, 0.5 * lam1_eff)
-    M = math.ceil((B_prec + log2_E0) / math.log2(2.0 + math.sqrt(3.0)))
+    M = math.ceil((B_prec + log2_E0 + 5.0) / math.log2(2.0 + math.sqrt(3.0)))
     M += M % 2
 
     P_init = B_prec

@@ -129,7 +129,7 @@ theorem unit_upper_tri_backsub_bound (s : ℕ) (v : ℕ → ℝ) (B : ℝ)
   have hmain : ∀ d : ℕ, ∀ m : ℕ, m < s → s - 1 - m = d → |v m| ≤ B * (3 / 2 : ℝ) ^ d := by
     intro d
     induction d using Nat.strong_induction_on with
-    | h d ih =>
+    | ind d ih =>
       intro m hm hdm
       have h1 := hrec m hm
       have hsum :
@@ -152,17 +152,15 @@ theorem unit_upper_tri_backsub_bound (s : ℕ) (v : ℕ → ℝ) (B : ℝ)
           · intro j hj
             rw [Finset.mem_Ico] at hj
             rw [Finset.mem_range]
-            dsimp only
             omega
           · intro j1 hj1 j2 hj2 heq
             rw [Finset.mem_Ico] at hj1 hj2
-            dsimp only at heq
             omega
           · intro r hr
             rw [Finset.mem_range] at hr
             refine ⟨s - 1 - r, ?_, ?_⟩
             · rw [Finset.mem_Ico]; omega
-            · dsimp only; omega
+            · omega
           · intro j _; rfl
         rw [hbij]
         have hg := geom_sum_eq (by norm_num : (3 / 2 : ℝ) ≠ 1) d
@@ -272,7 +270,6 @@ theorem lll_lambda_min_lower_bound {s : ℕ} (hs : 1 ≤ s)
       · intro j hj
         have hgt : k < (j : ℕ) := (Finset.mem_filter.mp hj).2
         rw [Finset.mem_Ico]
-        dsimp only
         exact ⟨by omega, j.isLt⟩
       · intro j1 _ j2 _ heq
         exact Fin.ext heq
@@ -453,12 +450,10 @@ theorem base_q_unique_nonzero_expansion {N : ℕ} (c : Fin N → ℤ) (M : ℕ) 
         have hgt : k0_val < k.val := (Finset.mem_filter.mp hk).2
         rw [Finset.mem_range]
         have hlt := k.isLt
-        dsimp only
         omega
       · intro k1 hk1 k2 hk2 heq
         have h1' : k0_val < k1.val := (Finset.mem_filter.mp hk1).2
         have h2' : k0_val < k2.val := (Finset.mem_filter.mp hk2).2
-        dsimp only at heq
         ext
         omega
       · intro r hr
@@ -471,7 +466,6 @@ theorem base_q_unique_nonzero_expansion {N : ℕ} (c : Fin N → ℤ) (M : ℕ) 
         have hgt : k0_val < k.val := (Finset.mem_filter.mp hk).2
         rw [← pow_add]
         congr 1
-        dsimp only
         omega
     have hgeom_tail : ∑ r ∈ Finset.range (N - (k0_val + 1)), Q⁻¹ ^ r ≤ Q / (Q - 1) := by
       rw [geom_sum_eq hQinv_ne1]
@@ -1038,7 +1032,7 @@ theorem adleman_nonuniform_union_bound {α ι : Type*}
     rcases hnone a ha with ⟨x0, hx0, hbad⟩
     have hsingle := Finset.single_le_sum
       (f := fun x => if bad a x then w a else 0)
-      (fun x _ => by dsimp only; split_ifs <;> [exact hw_nn a ha; exact le_refl 0])
+      (fun x _ => by split_ifs <;> [exact hw_nn a ha; exact le_refl 0])
       hx0
     simp only [if_pos hbad] at hsingle
     exact hsingle

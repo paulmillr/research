@@ -12,3 +12,4 @@ import ThetaSolver.SingleCircleStreamingSignLock
 import ThetaSolver.SymplecticLatticeHardness
 import ThetaSolver.ExactFwhtAndDenseMaxCut
 import ThetaSolver.ThetaSolverDerandomization
+import ThetaSolver.CertChecker

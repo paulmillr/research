@@ -83,11 +83,13 @@ def _dec_cabs(a):
     return (a[0] * a[0] + a[1] * a[1]).sqrt()
 
 
-def _dec_csqrt_locked(G, hint):
-    """Exact high-precision complex square root locked strictly to half-plane Re(w * conj(hint)) >= 0."""
+def _dec_csqrt_locked(G, hint, min_cos=0.75):
+    """Exact high-precision complex square root locked to hint with A.4(iv) cosine >= min_cos check."""
     re_g, im_g = G
     r = (re_g * re_g + im_g * im_g).sqrt()
     if r == 0:
+        if min_cos > 0:
+            raise ValueError("Zero G encountered in sign-locked square root (invariant (iv) violated)")
         return (Decimal(0), Decimal(0))
     half = Decimal("0.5")
     if re_g >= 0:
@@ -98,11 +100,20 @@ def _dec_csqrt_locked(G, hint):
         v = v_abs if im_g >= 0 else -v_abs
         u = abs(im_g) / (2 * v_abs) if v_abs != 0 else Decimal(0)
     if isinstance(hint, complex):
-        dot = float(u) * hint.real + float(v) * hint.imag
+        h_re, h_im = Decimal(str(hint.real)), Decimal(str(hint.imag))
     else:
-        dot = u * hint[0] + v * hint[1]
+        h_re, h_im = hint[0], hint[1]
+    dot = u * h_re + v * h_im
     if dot < 0:
-        return (-u, -v)
+        u, v, dot = -u, -v, -dot
+    if min_cos > 0:
+        h_norm = (h_re * h_re + h_im * h_im).sqrt()
+        w_norm = (u * u + v * v).sqrt()
+        if h_norm == 0 or dot < Decimal(str(min_cos)) * w_norm * h_norm:
+            raise ValueError(
+                f"Sign-lock cosine check failed: dot={float(dot):.6g}, "
+                f"threshold={min_cos}*{float(w_norm * h_norm):.6g}"
+            )
     return (u, v)
 
 
@@ -1282,6 +1293,10 @@ def shared_arc_scalar_sign_lock(da_dec, qX_dec, J_lo, n_steps_ray=48, th1=0.75, 
                     acc = 0j
                     for c in range(N2):
                         gap = float(da_dec[a ^ c] + da_dec[c] - da_a)
+                        if gap < -1e-12:
+                            raise ValueError(
+                                f"Negative doubling gap {gap:.6g} violates Voronoi subadditivity (a={a}, c={c})"
+                            )
                         ex_re = -math.pi * sc2 * tau_c.real * gap
                         if ex_re < -55.0:
                             continue

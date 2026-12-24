@@ -322,7 +322,7 @@ def unified_inner_bits(
     def eval_one(r_sh_bits):
         z0 = 2.0 * (2.0 ** r_sh_bits)
         rate_cheb = math.log2(z0 + math.sqrt(z0 * z0 - 1.0))
-        M = math.ceil((B_prec + bern_pad) / rate_cheb)
+        M = math.ceil((B_prec + bern_pad + 5.0) / rate_cheb)
         M = max(4, M + (M % 2))
         M_eff = M if r_sh_bits <= 0.0 else int(M * (2.0 ** (0.5 * r_sh_bits)))
         do_decouple = use_decoupled and (kappa_mode == "k3" or B_prec > 1e7)

@@ -406,7 +406,7 @@ theorem integer_psd_distortion_det_lower_bound {s : ℕ}
   have hprod_le : ∏ i : Fin s, lam i ≤ C_B ^ s := by
     calc ∏ i : Fin s, lam i
         ≤ ∏ _i : Fin s, C_B :=
-          Finset.prod_le_prod (fun i _ => le_of_lt (hlam_pos i)) (fun i _ => hlam_le i)
+          Finset.prod_le_prod₀ (fun i _ => le_of_lt (hlam_pos i)) (fun i _ => hlam_le i)
       _ = C_B ^ s := by simp [Finset.prod_const]
   have h1 : 1 ≤ D_Y * C_B ^ s := by
     have hle : 1 / D_Y ≤ C_B ^ s := le_trans hdet hprod_le
@@ -416,7 +416,7 @@ theorem integer_psd_distortion_det_lower_bound {s : ℕ}
   have hprod'_le : ∏ i : Fin (s - 1), lam' i ≤ C_B ^ (s - 1) := by
     calc ∏ i : Fin (s - 1), lam' i
         ≤ ∏ _i : Fin (s - 1), C_B :=
-          Finset.prod_le_prod (fun i _ => le_of_lt (hlam'_pos i)) (fun i _ => hlam'_le i)
+          Finset.prod_le_prod₀ (fun i _ => le_of_lt (hlam'_pos i)) (fun i _ => hlam'_le i)
       _ = C_B ^ (s - 1) := by simp [Finset.prod_const]
   have h2 : 4 * d_a ≤ D_Y * C_B ^ (s - 1) := by
     have hle : (4 * d_a) / D_Y ≤ C_B ^ (s - 1) := le_trans hdet' hprod'_le

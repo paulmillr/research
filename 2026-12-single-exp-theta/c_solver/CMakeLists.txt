@@ -40,6 +40,7 @@ set(THETA_CORE_SRCS
     src/stage2_interp.c
     src/all_chars.c
     src/solver.c
+    src/cert.c
     src/c_api.c
 )
 
@@ -100,7 +101,8 @@ endif()
 if(THETA_BUILD_TESTS)
     enable_testing()
     foreach(t test_flint_adapter test_stage0 test_mv13 test_doubling test_sub2s_doubling
-              test_shared_arc test_stream_pc test_all_chars test_table2 test_differential)
+              test_shared_arc test_stream_pc test_all_chars test_table2 test_differential
+              test_cert_adversarial)
         add_executable(${t} tests/${t}.c)
         target_link_libraries(${t} PRIVATE thetasolver_static)
         add_test(NAME ${t} COMMAND ${t})

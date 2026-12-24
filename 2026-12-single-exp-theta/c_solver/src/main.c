@@ -18,6 +18,7 @@ static void print_usage(const char *prog)
     printf("  --shifted      Include a non-trivial complex shift z = u + i*w\n");
     printf("  --threads N    OpenMP thread count (default: auto)\n");
     printf("  --seed U64     Deterministic seed (default: 0x5EED123456789ABC)\n");
+    printf("  --emit-cert F  Emit proof-carrying JSON certificate to file F (verify via verify_cert.py)\n");
     printf("  --check-flint  Compare certified output against FLINT acb_theta_all\n");
 }
 
@@ -28,6 +29,7 @@ int main(int argc, char **argv)
     int shifted = 0;
     int all_chars = 0;
     int check_flint = 0;
+    const char *emit_cert_path = NULL;
     theta_opts_t opts;
     theta_opts_default(&opts);
 
@@ -54,6 +56,8 @@ int main(int argc, char **argv)
             opts.num_threads = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
             opts.seed = strtoull(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--emit-cert") == 0 && i + 1 < argc) {
+            emit_cert_path = argv[++i];
         } else if (strcmp(argv[i], "--check-flint") == 0) {
             check_flint = 1;
         } else {
@@ -151,7 +155,29 @@ int main(int argc, char **argv)
 
     theta_output_t out;
     theta_output_init(&out, s);
-    int rc = theta_solve(&out, &in, &opts);
+    int rc;
+    if (emit_cert_path != NULL) {
+        char *cert_json = NULL;
+        rc = theta_solve_emit_cert_json(&out, &cert_json, &in, &opts);
+        if (rc == 0 && cert_json != NULL) {
+            FILE *fp = fopen(emit_cert_path, "wb");
+            if (!fp) {
+                fprintf(stderr, "Failed to open certificate output path: %s\n", emit_cert_path);
+                theta_ffi_free_str(cert_json);
+                theta_output_clear(&out);
+                theta_input_clear(&in);
+                flint_cleanup();
+                return 5;
+            }
+            fputs(cert_json, fp);
+            fclose(fp);
+            printf("Wrote proof-carrying certificate (%zu bytes) to %s\n",
+                   strlen(cert_json), emit_cert_path);
+            theta_ffi_free_str(cert_json);
+        }
+    } else {
+        rc = theta_solve(&out, &in, &opts);
+    }
     if (rc != 0) {
         fprintf(stderr, "theta_solve failed with rc=%d\n", rc);
         theta_output_clear(&out);

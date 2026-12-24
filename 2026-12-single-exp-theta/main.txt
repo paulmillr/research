@@ -3,7 +3,7 @@ SINGLE-EXPONENTIAL HIGH-PRECISION EVALUATION OF COMPLEX RIEMANN THETA FUNCTIONS
 ================================================================================
 Paul Miller
 paul+res@paulmillr.com
-December 20, 2026
+December 24, 2026
 
 --------------------------------------------------------------------------------
 ABSTRACT
@@ -29,7 +29,36 @@ blowup.
 We break the super-exponential-in-s barrier [20, 28] across all complex
 (Omega, z) in F_s x (Q + i Q)^s while quadratically improving both time and
 space relative to Theorem 1.1's O*(2^{4s}) real parity-phase Voronoi
-baseline (complete specifications and proofs in Appendices A-F):
+baseline. Our main Algorithm A.4 evaluates theta_tilde_a(z, Omega) and
+normalized g_a(z, Omega) (and raw theta_a(0, Omega) at z = 0) to < 2^{-B}
+error in expected O~(2^{2s} poly(L) B^2) zero-error Las Vegas time (prob >=
+0.99; quasi-linear in B on zero-free continuation tubes) and O~(2^s poly(L, B))
+space. We complement this upper bound with 2^{Omega(s)} ETH and #P-hardness
+barriers on dense Siegel matrices, deterministic tie-breaking and
+derandomization theorems with matching adversarial obstructions, a certified,
+proof-carrying C11 library built on FLINT/Arb (libthetasolver 1.0.0,
+cross-checked against FLINT 3.6.0 up to 35M decimal digits at s = 3 and 94x
+faster than acb_theta_all at s = 7, B = 64), and a 15-module Lean 4
+formalization (190 public theorems/lemmas, 0 sorry, standard axioms only)
+including a kernel-verified certificate checker.
+
+MSC 2020: 11Y16, 14K25, 11H55, 68Q25. Keywords: Riemann theta functions,
+Siegel upper half-space, Voronoi cells, certified ball arithmetic, Lean 4.
+
+[Figure 1 — End-to-End Algorithm A.4 Pipeline (Stage 0 -> Stage 1 -> Stage 2 -> Chebyshev)]
+  STAGE 0: Prep & W_unit        | PERTURBED NODES (M=O(B+s lg s))| STAGE 1: Sign-Lock (Alg A.2)   | STAGE 2 + CHEBYSHEV
+  Step-0 acyclic DAG (s,L,B) -> | M dyadic nodes zeta_k (B_draw) | W=16 Gibbs inward Circle-FFT   | Single scalar pass (K=1,d=1)
+  LLL + quasi-periodicity z' -> | (Omega_k, z_k), rank-(s+1)     | P_sign = poly(s,L,log B) bits  | P_hi = B + O(J(s+Q_pt)) bits
+  W_unit / L_W_hat (K_W<=s/4)   | Kannan MV13 + VR gap cert      | Blaschke-Harnack -> hints h    | Centered H_a^{cent} -> zeta=0
+  [O*(2^{2s}), O*(2^s) RAM]     | [Delta_min >= Delta_floor]     | [O~(2^{2s} poly(L) B) time]    | [O~(2^{2s} poly(L) B^2) time]
+  -----------------------------------------------------------------------------------------------------------------------------
+  Controls: Las Vegas restart on invariants (i)-(iv) [prob >= 0.99, zero undetected sign errors] | Low-scale FWHT switch (Thm 4.1) | Optional Alg A.3 Shared-Arc d=1 Monte Carlo RAM mode
+
+--------------------------------------------------------------------------------
+SUMMARY OF MAIN RESULTS
+--------------------------------------------------------------------------------
+Complete algorithmic specifications, analytic proofs, and formalization tables
+appear in Appendices A-F; our contributions organize into four pillars:
   1. Main kappa = 2 shifted solver & precision decoupling (Secs. 3-4, Alg. A.4):
      Across all (Omega, z) in F_s x (Q + i Q)^s, Algorithm A.4 evaluates
      theta_tilde_a(z, Omega) and normalized g_a(z, Omega) (and raw
@@ -41,7 +70,7 @@ baseline (complete specifications and proofs in Appendices A-F):
      Gibbs inward Circle-FFT with low-scale FWHT switch, shifted Voronoi
      relevance, and sign-locked precision decoupling. Optional Shared-Arc d = 1
      Monte Carlo sign-locking (Alg. A.3, O~(2^{3s} poly(L, B)) time) compresses
-     Stage-1 polynomial RAM by 2,012x-2,727x.
+     Stage-1 polynomial RAM by 2,014x-2,730x.
   2. Baselines, universal packing, & beyond-1D anti-concentration (Secs. 1-3):
      Parity-absorbed O*(2^{4s}) doubling with Kannan tie recovery (Thm 1.1),
      deterministic O~(2^{3s}) Mod-4 BFS and d_max-free mod-2r packing
@@ -60,51 +89,42 @@ baseline (complete specifications and proofs in Appendices A-F):
      non-uniform Adleman DTIME(O~(2^{2s} poly(L, B)))/poly(s, L, B), uniform
      unshifted (z = 0) tie-free O~(2^{3s}) 1D-grid continuation (Thm 6.2),
      single-matrix and reflection-subspace obstructions (Obs 6.3), and a
-     standalone Lean 4 algebraic/geometric core (179 public theorems/lemmas).
+     standalone Lean 4 algebraic/geometric core & Tier 3A kernel certificate
+     checker (190 public theorems/lemmas across 15 modules).
 
-Table 1: Complexity & Precision Landscape for Rank-s Complex Riemann Theta Evaluation
-  Origin                | Algorithm / Structural Barrier                | Time (Rank s, D = 2s, Prec B) | Space          | Scope / Status
-  ----------------------+-----------------------------------------------+-------------------------------+----------------+--------------------------------------
-  [Prior Work: Fixed-s CNT & Any-Dimension Complex Theta Solvers]
-  Deconinck et al. [20] | Direct Ellipsoid Summation + Tail Bounds      | O~_s(B^{1+s/2}) [2^{Om(s lg s)}]| O(poly(s,B)) | Det., any s (super-exp in s, exp in B)
-  Dupont/LT [25,26,27]  | AGM / Borchardt Means + Newton Iteration      | O(M(B) log B)                 | O(B)           | s <= 2 (heur. s >= 3; fixed-s CNT)
-  Elkies-Kieffer [28]   | Doubling + Shift t + Dim-Lowering (FLINT)     | 2^{O(s log^2 s)} M(B) log B   | 2^{O(s lg^2 s)}| Uniform det., ALL 4^s modified th~ on R_s
-  ----------------------+-----------------------------------------------+-------------------------------+----------------+--------------------------------------
+Table 1: Complexity & Precision Landscape for Rank-s Complex Riemann theta Evaluation
+  Origin                | Algorithm / Structural Barrier                | Time (Rank s, D = 2s, Prec B)      | Space             | Scope / Status
+  ----------------------+-----------------------------------------------+------------------------------------+-------------------+--------------------------------------
+  [Prior Work: Fixed-s CNT & Any-Dimension Complex theta Solvers]
+  Deconinck et al. [20] | Direct Ellipsoid Summation + Tail Bounds      | O~_s(B^{1+s/2}) [2^{Omega(s log s)}]| O(poly(s,B))     | Det., any s (super-exp in s, exp in B)
+  Dupont/LT [25,26,27]  | AGM / Borchardt Means + Newton Iteration      | O(M(B) log B)                      | O(B)              | s <= 2 (heur. s >= 3; fixed-s CNT)
+  Elkies-Kieffer [28]   | Doubling + Shift t + Dim-Lowering (FLINT)     | 2^{O(s log^2 s)} M(B) log B        | 2^{O(s log^2 s)}  | Uniform det., ALL 4^s modified th~ on R_s
+  ----------------------+-----------------------------------------------+------------------------------------+-------------------+--------------------------------------
   [This Paper: Single-Exponential High-Dimensional Algorithms (Modified theta_tilde_a / Norm. g_a; Raw theta_a at z = 0)]
-  THIS PAPER (Baseline) | Parity-Absorbed Real-Only + Kannan (Thm 1.1)  | O*(2^{4s}) = O*(2^{2D})       | O*(2^{2s})     | Deterministic (parity-phase, MV13, Sec. 1)
-  THIS PAPER (Main k=2) | Alg A.4: Shifted W_unit + Voronoi + Decoupled | O~(2^{2s} poly(L) B^2) [E,B*] | O~(2^s polyLB) | Zero-err LV (p>=0.99), all F_s & z in Q[i]^s
-  THIS PAPER (Derand)   | Adleman Parallel-Rep. List (Sec. 6)           | DTIME(O~(2^{2s} poly(L, B)))  | O~(2^s polyLB) | Non-uniform /poly(s,L,B) (W_unit)
-  THIS PAPER (Derand)   | Scalar 1D Grid on Tie-Free Y (Thm 6.2, z=0)   | O~(2^{3s} poly(s, L, B, P))   | O~(2^{2s})     | Uniform det., z=0 (Delta_min >= 1/P)
-  THIS PAPER (Struct)   | Complex-Phase HS Rank-k Decoupling (Sec. 5)   | O~((C_sigma B^{3/2})^k 2^s)   | O~(2^s polyLB)*| Coercive Y_eff>0 (2^s polyLB: k=O(1), 1/c_HS=polyLB)
-  ----------------------+-----------------------------------------------+-------------------------------+----------------+--------------------------------------
+  THIS PAPER (Baseline) | Parity-Absorbed Real-Only + Kannan (Thm 1.1)  | O*(2^{4s}) = O*(2^{2D})            | O*(2^{2s})        | Deterministic (parity-phase, MV13, Sec. 1)
+  THIS PAPER (Main k=2) | Alg A.4: Shifted W_unit + Voronoi + Decoupled | O~(2^{2s} poly(L) B^2) [E,B*]      | O~(2^s polyLB)    | Zero-err LV (p>=0.99), all F_s & z in Q[i]^s
+  THIS PAPER (Derand)   | Adleman Parallel-Rep. List (Sec. 6)           | DTIME(O~(2^{2s} poly(L, B)))       | O~(2^s polyLB)    | Non-uniform /poly(s,L,B) (W_unit)
+  THIS PAPER (Derand)   | Scalar 1D Grid on Tie-Free Y (Thm 6.2, z=0)   | O~(2^{3s} poly(s, L, B, P))        | O~(2^{2s})        | Uniform det., z=0 (Delta_min >= 1/P)
+  THIS PAPER (Struct)   | Complex-Phase HS Rank-k Decoupling (Sec. 5)   | O~((C_sigma B^{3/2})^k 2^s)        | O~(2^s polyLB)*   | Coercive Y_eff>0 (2^s polyLB: k=O(1), 1/c_HS=polyLB)
+  ----------------------+-----------------------------------------------+------------------------------------+-------------------+--------------------------------------
   [This Paper: Hardness & Precision-Oracle Barriers]
-  THIS PAPER (Barrier)  | Dense Non-Orthog Siegel #Max-Cut (Thm 5.2)    | #P-hard & 2^{Omega(s)} (ETH)  | n = s (1 coset)| Exact int Y' in F_s (raw: M_W=poly(s))
-  THIS PAPER (Barrier)  | Monte Carlo DGS / Ball-Enum / Single-CVP      | Omega(2^{2B}) / 2^{1.53D..}   | ---            | Obstructed for 2^{-B} (Obs 1.2)
+  THIS PAPER (Barrier)  | Dense Non-Orthog Siegel #Max-Cut (Thm 5.2)    | #P-hard & 2^{Omega(s)} (ETH)       | n = s (1 coset)   | Exact int Y' in F_s (raw: M_W=poly(s))
+  THIS PAPER (Barrier)  | Monte Carlo DGS / Ball-Enum / Single-CVP      | Omega(2^{2B}) / 2^{1.53D..}        | ---               | Obstructed for 2^{-B} (Obs 1.2)
   (*[E] denotes expected zero-error Las Vegas time (E[trials] < 1.011; identical
    per-trial work). B* denotes quasi-linear O~(2^{2s} poly(L) B) for a direct
    unperturbed single-node pass on tie-free inputs obeying a quantitative zero-free
    margin |g_a(h)| >= m_0 (log(1/m_0) = poly(s, L, log B)) along the entire
    continuous doubling homotopy tube and Circle-FFT paths (Thm 4.3(2)). Optional
    Alg A.3 (Shared-Arc d=1 Monte Carlo mode in O~(2^{3s} poly(L, B)) time)
-   compresses Stage-1 polynomial RAM by 2,012x-2,727x (Thm 4.3(3)). In the Struct
+   compresses Stage-1 polynomial RAM by 2,014x-2,730x (Thm 4.3(3)). In the Struct
    row, O~(2^s poly(L, B))* is total output space for all 2^s cosets, with
    O~(2^{s/2} poly(L, B)) working space per streaming or single-coset output.)
 
 --------------------------------------------------------------------------------
 TECHNICAL OVERVIEW & PROOF ARCHITECTURE
 --------------------------------------------------------------------------------
-To orient the reader before the formal theorems in Sections 1-6, Figure 1
-summarizes the end-to-end execution of Algorithm A.4 (our main kappa = 2
-solver) and the five structural ideas linking Sections 1-6.
-
-[Figure 1 — End-to-End Algorithm A.4 Pipeline (Stage 0 -> Stage 1 -> Stage 2 -> Chebyshev)]
-  STAGE 0: Prep & W_unit        | PERTURBED NODES (M=O(B+s lg s))| STAGE 1: Sign-Lock (Alg A.2)   | STAGE 2 + CHEBYSHEV
-  Step-0 acyclic DAG (s,L,B) -> | M dyadic nodes zeta_k (B_draw) | W=16 Gibbs inward Circle-FFT   | Single scalar pass (K=1,d=1)
-  LLL + quasi-periodicity z' -> | (Omega_k, z_k), rank-(s+1)     | P_sign = poly(s,L,log B) bits  | P_hi = B + O(J(s+Q_pt)) bits
-  W_unit / L_W_hat (K_W<=s/4)   | Kannan MV13 + VR gap cert      | Blaschke-Harnack -> hints h    | Centered H_a^{cent} -> zeta=0
-  [O*(2^{2s}), O*(2^s) RAM]     | [Delta_min >= Delta_floor]     | [O~(2^{2s} poly(L) B) time]    | [O~(2^{2s} poly(L) B^2) time]
-  -----------------------------------------------------------------------------------------------------------------------------
-  Controls: Las Vegas restart on invariants (i)-(iv) [prob >= 0.99, zero undetected sign errors] | Low-scale FWHT switch (Thm 4.1) | Optional Alg A.3 Shared-Arc d=1 Monte Carlo RAM mode
+To orient the reader before the formal theorems in Sections 1-6, five
+structural ideas link the end-to-end stages of Algorithm A.4 (Figure 1):
 
   1. Why naive complex doubling breaks (Sections 1-2): Doubling 2^j Omega ->
      2^{j-1} Omega satisfies theta_a(z, Omega)^2 = sum_c theta_{a xor c}(2z,
@@ -178,163 +198,6 @@ solver) and the five structural ideas linking Sections 1-6.
      single A_X matrix is killed adversarially on unsnapped inputs (Obstruction
      6.3), making mod-2 snapping + Adleman parallel repetition on F_s^{rel}
      (Theorem 6.2) the natural non-uniform resolution.
-
---------------------------------------------------------------------------------
-SUMMARY TABLES
---------------------------------------------------------------------------------
-
-Table 2: Live Prototype, Exact-Regression & Scaling Verification (reproduce.py under PyPy3)
-  Benchmark Instance (Omega = X + i Y, Shift z) | Rank s | K_Y       | Method / Regime                | Max Error         | Notes / Space
-  ----------------------------------------------+--------+-----------+--------------------------------+-------------------+--------------------------
-  Random F_2..F_4 / Omega_2 / w*I_4 / K_3 / HKZ |  2-4   | 0.56-1.04 | Thm 4.1(k=3) / Thm 4.3(k=2)    | <=3.80e-13/2.35e-12| gap>=8.19e-6, J<=21
-  Skewed diag(1, 50, 2500) [f64 unnorm.*]       |   3    | 637.75    | Thm 4.1(k=3) / Thm 4.3(k=2)    | 2.22e-16/1.11e-16 | J_gap = 22 (*see note)
-  Ultra-Skew diag(1, 1e20, 1e40) [norm. g_a]    |   3    | 2.50e+39  | W_unit Thm 4.3 (100d Stage 0)  | 1.44e-14          | gap=1.98e-5, J=20
-  Large lam_1 (1e40 * I_3) / diag(1e20..1e40)   |   3    | 0.75/2.5e19| W_unit Thm 4.3 (100d Stage 0) | 1.88e-14/8.99e-16 | lam_1-free certified
-  Rotated U^t diag(1,1e10,1e20) U / 4D Trap     |  3, 4  | 2.5e19..  | W_unit Thm 4.3 (100d Stage 0)  | 5.42e-14/4.82e-10 | J_gap = 19, 23
-  [Shifted theta_a(z, Omega) Zero-Oracle in O~(2^s) Space (All 8/8 Suites Live)]
-  Odd-Char Killer z=(0.5,0,0) / Real-Shift z    |   3    | 1.0-1.5   | Shifted W_unit Thm 4.3 (2^s)   | 8.58e-12/5.81e-13 | Breaks Obs 4.4(1)
-  F_2,3+z / Omega_2+z / Ultra-Skew+z / w=(50,50)|  2-4   | ..2.5e39  | Shifted W_unit Thm 4.3 (2^s)   | 4.71e-16..4.75e-12| Quasi-period. + 2^s RAM
-  [High-Precision Decoupling, Shared-Arc d=1, Exact FWHT & Complex-Phase HS]
-  Skewed(1,50,2500) & Omega_2 (130d scalar S2)  |  3, 4  | 637.75/1  | Sign-Locked Thm 4.3 (1-node)   | 1.75e-128/3.52e-128| K=1, d=1 Stage 2 (single node)
-  Skewed & Omega_2 (Shared-Arc fixed-ray->120d) |  3, 4  | 637.75/1  | Shared-Arc 1-node witness      | 4.79e-118/4.83e-117| Fixed-ray d=1 1-node (vs A.3)
-  Low-Scale Exact FWHT (real & complex tau_c)   |   4    | ---       | Exact FWHT Thm 4.1 (120d)      | 4.06e-100/1.20e-102| Actual Omega in F_4 (16 cosets)
-  Complex-Phase HS Rank-(1+1) (s=4 45d; s=6)    |  4, 6  | ---       | HS Decoupling (Sec. 5 Remark)  | 4.58e-26/4.62e-15 | min_piv(Y_eff)=1.84/2.02
-  [Certified C11/FLINT 3.6.0 Ball-Arithmetic Solver (c_solver/, Arb acb_t < 2^{-B})]
-  Table-2 Stress (I_2, Odd-Char, Skew 256b, F_4)|  2-4   | 1..2.5e39 | Alg A.4 + Direct (Arb balls)   | <=4.39e-22..2.0e-80| 11/11 PASS vs FLINT acb_theta_all
-  Diff. Fuzz (s=2..5, B=64/128/512, +shift)     |  2-5   | 0.6..2.5  | Alg A.4 + Direct (Arb balls)   | <=2.45e-22..7.6e-165| 16/16 PASS; 512b s=3 in 2.68s
-  FLINT 3.6.0 Crossover (B=64, unshifted F_s)   |  2-7   | 0.6..1.8  | Default 0%-err Stream-PC LV    | acb_overlaps PASS | s=5 1.00x; s=6 2.87x; s=7 8.6s (19x)
-  Shared-Arc d=1 RAM Mode (Alg A.3, s=2..10)    |  2-10  | 0.6..2.0  | Alg A.3 d=1 + Gap-Collapse     | acb_overlaps PASS | 288x-711x RAM; s=7 7.2s; s=10 45.9s
-  All-4^s Chars Mode (--all-chars, s=2..6)      |  2-6   | 0.6..2.5  | Level-0 FWHT + Single-Circle   | acb_overlaps PASS | 8/8 PASS (4^6=4096 chars vs FLINT)
-  Ultra-High Precision & Skew (B<=1M; K_Y 10^40)|  3, 6  | 10^4..10^40| Multi-Core S2 & Alg A.4 (LV)  | acb_overlaps PASS | s=3 100kb 0.26s (1.12x), 1Mb 4.14s
-  (*In the float64 unnormalized Skewed row, 4/8 cosets underflow below 10^{-308};
-   all 8 cosets are verified in normalized g_a to 1.75e-128 (Sign-Locked) and
-   4.79e-118 (Shared-Arc), while s=4 Omega_2 brute-force checks representative
-   cosets a in {0, 15}. The Python package is a small-s verification prototype
-   (LLL + Cholesky sphere enumeration in Stage 0 and fixed-precision cutoffs,
-   whereas the asymptotic theorems invoke MV13 ComputeVoronoi and certified ball
-   arithmetic). The companion C11/FLINT 3.6.0 solver in c_solver/ implements
-   Algorithms A.1, A.2, A.3, and A.4 (plus Theorem 4.3(2) Direct Tie-Free mode)
-   in rigorous outward-rounded Arb ball arithmetic (certifying output ball radii
-   < 2^{-B} and overlapping FLINT 3.6.0 acb_theta_all on every benchmarked
-   instance; Stage 0 defaults to exact Gram-matrix MV13 ComputeVoronoi + CVPP
-   in src/mv13_voronoi.c, cross-checked bit-for-bit against exact-leaf
-   Schnorr-Euchner enumeration). Verification tiers in Table 2 and reproduce.py
-   are strictly separated:
-     (i)   Lean 4 algebraic/geometric/combinatorial proofs: 179 public
-           theorems/lemmas across 14 modules (Appendix F).
-     (ii)  Exact rational/Decimal regressions: exact Fraction VR (tol=0),
-           Cholesky sphere VR on sheared lattices, forced Las Vegas retry on I_2,
-           zero-gap fixed-point S=2^{128} and negative-gap rejection, extreme-
-           skew fuzz up to diag(1e-971,1e971), and displayed-inequality checks.
-     (iii) Fixed-seed float64 / high-precision prototype witnesses: s=2..4 and
-           s=6 HS benchmarks above, single-perturbed-node 130d decoupling and
-           120d fixed-ray Shared-Arc witnesses (no outer Chebyshev pass; distinct
-           from Alg A.3's geometric mesh), actual-F_4 120d FWHT, #Max-Cut s=4..12 +
-           80d theta_1, 120d Omega_4 doubling, 160d Kronecker, live Alg A.4
-           trial-1 float64 W=4 prototype (r_out in [1.25, 1.50]; err 7.22e-16 on
-           PyPy3/CPython; h=1 Blaschke-Harnack sign-lock diagnostic 1.28e-07 <= 1.0
-           with exponent (r_lo+1)/(r_lo-1) using actual m_0, m_1 and analytic
-           outer-circle majorant), live uniform deterministic Thm 6.2(2)
-           1D-grid continuation (err 9.46e-14), and W=16 zero-exp ldexp checks
-           (max_de_int = 0; Omega_2 3.90e-14, w*I_4 1.00e-14, Skewed 2.48e-16).
-     (iv)  Closed-form cost-formula scaling evaluations (Sec. 3-4): matched Q_pt
-           and Q_circ/Q_pt ratios at s=41, 50, 210; E_8/Leech ratios; Shared-Arc
-           RAM formulas at B=64, s_sub=10..12 (unshifted J, 18%-Markov Q_c
-           baseline); Fredman deg-140 check; +4 ULP outward margin on
-           blichfeldt_rho_upper and exact_shell_log2_E verified against
-           50-digit Decimal, not full interval proofs across libm.
-     (v)   Standalone C11/FLINT 3.6.0 certified ball-arithmetic solver
-           (c_solver/, OpenMP, Peak RSS 171.2 MB): full Invariants (i)-(iv) in
-           exact fmpz/fmpq and outward-rounded Arb balls, with Single-Circle
-           Streaming Discrete Poisson-Cauchy + per-coset constant-disk masking
-           as the default 0%-error Stage-1 engine (with automatic Alg. A.2
-           Circle-FFT fallback); 11/11 Table-2 stress cases (I_2 225.6 ms, F_3
-           Alg A.4 128b 232.6 ms, F_3 Direct 30.6 ms, Odd-Char Killer 7.19 s,
-           Skewed 256b 4.86 s, Ultra-Skew diag(1,1e20,1e40) 5.37 s, Large lam_1
-           = 1e40 I_3 6.46 s, s=4 Omega_2 9.08 s) and 16/16 differential fuzz
-           cases (s=2..5, B<=512, total < 4 s; 512b shifted s=3 in 87.1 ms)
-           certified via acb_overlaps against FLINT 3.6.0 acb_theta_all;
-           head-to-head B=64 crossover sweep (s=2..7) shows FLINT 3.6.0 growing
-           super-exponentially (0.71 ms -> 3.09 ms -> 30.22 ms -> 396.91 ms ->
-           6,429.96 ms -> 164,462 ms) while our default 0%-error Direct path
-           scales single-exponentially (7.4 ms -> 28.8 ms -> 133.6 ms ->
-           395.0 ms -> 2,241.9 ms -> 8,632.9 ms, reaching crossover at s=5
-           [1.00x] and beating FLINT 3.6.0 by 2.87x at s=6 and 19.05x at s=7;
-           classic Alg. A.2 Circle-FFT beats FLINT by 6.50x at s=7 in 25.30 s);
-           growing precision B=64..2048 at s=3 stays flat at 26.6 ms -> 29.0 ms,
-           multi-core high-precision Stage 2 certifies s=3 B=100,000 bits in
-           259.6 ms (1.12x faster than FLINT 289.6 ms, rad = 2^{-100030.0},
-           acb_overlaps PASS), s=6 B=10,000 bits in 2.17 s (3.12x faster than
-           FLINT 6.78 s, PASS), s=6 B=100,000 bits in 4.01 s (Stage 2 1.93 s),
-           and s=3 B=1,000,000 bits in 4.14 s (rad = 2^{-1000030.0}), and
-           extreme skewness diag(1,10^k,10^{2k}) across 10^4..10^{40} keeps
-           identical M=40, J_hi=27, rad=8.78e-22 in 1.43 s -> 3.04 s. The
-           optional Algorithm A.3 Shared-Arc d=1 mode (src/stage1_shared_arc.c,
-           test_shared_arc) reduces Stage-1 working buffers by 288x-711x vs
-           Algorithm A.2 across
-           I_2, F_3..F_6 (1.12-16.0 KB Stage-1 buffers; 1.98 s at s=6 vs FLINT
-           6.26 s, 7.25 s at s=7 vs FLINT 164.5 s = 22.7x speedup, 23.13 s at
-           s=8 with 72.0 KB, 18.86 s at s=9 with 144.0 KB, and 45.89 s at s=10
-           with 288.0 KB, Stage 0 in 117.1 ms, Stage 2 in 78.8 ms, and certified
-           rad=2.52e-29 < 2^{-64}). Exact Gram-matrix MV13 ComputeVoronoi
-           (src/mv13_voronoi.c, test_mv13) matches Schnorr-Euchner bit-for-bit
-           across Skewed, Ultra-Skew diag(1,1e20,1e40), Large lam_1, Sheared,
-           F_3..F_6, and the E_8 root lattice (n_vr=240 exact roots in 75 ms),
-           and completes Stage 0 on dense F_8..F_10 (n_vr=510..2046) in
-           70-715 ms. A single-circle Streaming Discrete Poisson-Cauchy
-           zero-error Las Vegas Stage-1 mode (src/stage1_stream_pc.c,
-           test_stream_pc, --stream-pc; formalized in
-           ThetaSolver.SingleCircleStreamingSignLock via
-           single_circle_finite_dft_modulus_bound) verifies (N-1)*D_bar +
-           T_alias < (15/16)*|G_{a,j}(t_0)| in outward-rounded Arb across all
-           active levels simultaneously on ONE circle (O(NJ) work vs O(NJ^2)),
-           cutting Stage-1 buffers by 89x-139x vs Algorithm A.2 while running
-           4.6x-27x faster with 0% sign error (8/8 PASS vs FLINT: I_2 M=40 in
-           251 ms using 6.47 KB, F_3 128b in 70 ms, F_6 in 4.16 s using 64 KB
-           vs FLINT 6.26 s, and F_7 certified in 38.09 s using 153 KB vs FLINT
-           164.5 s). A certified O~(4^s) All-Characteristics mode
-           (src/all_chars.c, test_all_chars, --all-chars) combines 2^s-coset
-           upper levels with the exact level-0 FWHT duplication identity
-           G_{a,b}(z, tau*Omega) = (-1)^{a^T b} sum_c (-1)^{c^T b} T_a[c] and
-           exact LLL/quasi-periodicity sign (-1)^{a_red^T r_b + a_red^T k_qp +
-           m_qp^T b_red}, achieving 100% 1-to-1 acb_overlaps parity against
-           FLINT 3.6.0 acb_theta_all across all 4^s characteristics (8/8 PASS:
-           I_2 pure tie M=40, F_3 128b unshifted and large-shift, unimodularly
-           sheared s=3 with non-trivial LLL U != I, F_4, F_5 unshifted and
-           shifted with 1,024 chars, and F_6 with all 4,096 chars and 0
-           mismatches, Stage 2 in 8.6 ms). Certified sub-2^{2s} doubling in
-           src/doubling.c (test_sub2s_doubling) combines certified per-coset
-           Parallelogram-Gap O(2^s) collapse (whenever (pi/2) Re(tau_c)
-           gap(a) >= (P + s + 20) ln 2, collapsing all non-trivial pairs via
-           Cauchy-Schwarz mag_t tail ball), 3-band 2D-bucketed exact FWHT
-           (populated-bucket & 1D-FFT bucket-axis convolution with certified
-           mag_t tail ball for K >= k_a + 2), and sorted-d_a tropical-slack
-           sparse doubling (binary-searched half-cutoff with O(1) suffix mag_t
-           tail ball), overlapping zero-exp ldexp across s=4..12 on F_s
-           (k_surv = 1.5850, 2.45x speedup at s=11), E_8 (4.49x via 2D-FWHT at
-           low tau; k_surv = 1.622, N_0 = 8,071 at high tau), sheared smooth
-           delta=0.25 (L_pop=2..4, 2.76x at s=11), and D_s (2.82x via 2D-FWHT
-           at s=12 across 14.14M surviving pairs). The solver is packaged in
-           c_solver/ as standalone MIT-licensed libthetasolver 1.0.0
-           (libthetasolver.{a,so.1.0.0}, C FFI theta_ffi_eval_json, pure-stdlib
-           Python ctypes bindings in python/thetasolver.py, CMake, pkg-config,
-           and make install/dist).)
-
-Table 3: Fine-Grained Symplectic Hardness & Structural Map on F_s and S(Omega) in Sp_{2s}(R)
-  Role        | Problem / Regime (Rank s, Symplectic D = 2s)            | Exact Time Exponent      | Space / Params   | Status (Section 5)
-  ------------+---------------------------------------------------------+--------------------------+------------------+-------------------------------
-  Baseline    | Normalized XOR doubling eq:double (dense rank k = s)    | 2^{2.0000 D} = 16^s      | 2^D space        | Thm 1.1 baseline (/2^{sqrt})
-  Collapse    | Near-identity ||S - I|| < 1/(4s), all 2^D cosets        | 2^{1.5850 D} = 3^D       | 2^D space        | Upper bound (Obstruction 5.3)
-  Collapse    | Diagonal-Y (4 d_k > sum d_i^{-1}) or B=0, all 2^D       | 2^{1.2925 D} = 6^s       | 2^D space        | Collapse (Obstruction 5.3)
-  Collapse    | Near-identity B = 0 bipartite, single-coset Cut-Norm    | 2^{0.5000 D} = 2^s       | poly(s)          | Greedy collapse (Section 5)
-  ------------+---------------------------------------------------------+--------------------------+------------------+-------------------------------
-  NEW ALG     | Rank-k cross-coupled complex Omega (Y_eff > 0)          | O~((C_sigma B^{3/2})^k 2^s)| O~(2^s)/2^{s/2} | 2^s polyLB: k=O(1), 1/c_HS=polyLB
-  ------------+---------------------------------------------------------+--------------------------+------------------+-------------------------------
-  NEW BARRIER | Arbitrary (s+1)-vertex Weighted Max-Cut in S(Omega)     | NP-hard (Ising min)      | sharp n = s + 1  | Lossless embed (Theorem 5.2(1))
-  NEW BARRIER | Minkowski-signed Siegel large-coord escape (s >= 5, F_s)| |p_i^*| = Theta(s) >= 3  | all s coords     | Escapes Obs 5.3 cube (Thm 5.1)
-  NEW BARRIER | Dense non-orthogonal Siegel #Max-Cut (Minkowski F_s)    | #P-hard & 2^{Omega(s)}   | 1 coset, n = s   | Outside diag-Y & cube (Thm 5.2)
-  Barrier     | Symplectic subspace Schur split S_{22.1}                | det(S_{22.1})=1/det(S11) | < 1 (S12 != 0)   | Strict compression (Obs 5.3)
-  Barrier     | Free parameters of S(Omega) vs. 2^s x 2^s APSP          | s(s+1) vs. 2^{2s}        | O(D^2) << 2^D    | Info mismatch (Obs 5.3)
 
 --------------------------------------------------------------------------------
 1. REAL-ONLY O*(2^{4s}) BASELINE & PRECISION-ORACLE OBSTRUCTIONS
@@ -421,8 +284,8 @@ satisfying S^t = S, S J S = J, det S = 1, and S^{-1} = J^t S J.
      ln 2) - O(sqrt(D log D))} (1.53 D..3.10 D asympt.; finite-D 1.47 D..2.53 D
      across B/D = 6.0..25.5, D = 152..212); Monte Carlo DGS sample-mean
      estimators on constant-variance unit-modulus phases (and any estimator over
-     shared-support bounded phase families, e.g. Rademacher/Bernoulli on {+-1})
-     require Omega(2^{2B}) samples; and single-CVP neither counts ties
+     constant-variance shared-support bounded phase families, e.g. unit-modulus
+     Rademacher/Bernoulli on {+-1}) require Omega(2^{2B}) samples; and single-CVP neither counts ties
      nor breaks 2^{2D} XOR doubling. (Black-box rectangular ThreshMatMul is
      blocked below 2^{(2-eps)D} under APSP, while Fredman-Chebyshev [22] +
      Chan-Williams [17] shaves 2^{Omega(sqrt(D))} asymptotically and low
@@ -464,10 +327,10 @@ satisfying S^t = S, S J S = J, det S = 1, and S^{-1} = J^t S J.
         (i)  Whenever Im(2^j Omega(zeta)) >= (1/2) 2^j tau Y (tau >= 1, Y in F_s
              with lam_1^2(Y) >= sqrt(3)/2),
                  |theta_a(0, 2^j Omega(zeta))|
-                     <= sum_{r>=1} (2r)^s exp(-c_0 (r-1)^2) = 2^{Theta(s log s)};
+                     <= sum_{r>=1} (2r)^s exp(-c_0 (r-1)^2) = 2^{O(s log s)};
         (ii) Along scalar imaginary paths tau(h) Y_k (Re tau(h) >= (1/2) tau),
              g_{a,j}(h) = exp(pi 2^j tau(h) d_a(Y_k)) theta_a(0, 2^j(X_k + i tau(h) Y_k))
-             obeys the identical d_max(Y_k)-free 2^{Theta(s log s)} envelope.
+             obeys the identical d_max(Y_k)-free 2^{O(s log s)} envelope.
     (b) Logarithmic top-scale cutoff: truncating theta_a(0, 2^J Omega) to
         S_a(lam_1^2) achieves certified 2^{-P} error once
             J = max(0, ceil(log2((s + P) / lam_1^2(Y)))) + O(1).
@@ -486,11 +349,15 @@ satisfying S^t = S, S J S = J, det S = 1, and S^{-1} = J^t S J.
      collapsing the straight-line X-homotopy analyticity strip to
      rho_max = Theta(2^{-1.170 s}) and forcing Omega(2^{1.170 s}) uniform-step
      continuation steps.
-  3. Interior-Zero Perturbation Pole Blowup: In finite precision,
-     ps_sqrt(g(h)^2 + delta(h)) linearizes to g(h) + delta/(2 g), amplifying
-     Taylor coefficients as (|delta(h_0)|/2) |h_0|^{-k} at any interior zero
-     0 < |h_0| < 1 even when |g(0)|, |g(1)| = Omega(1) (e.g., g(h) = 1 - h/0.05,
-     delta = 10^{-15}, d = 14 gives +5.508 instead of exact g(1) = -19.000).
+  3. Interior-Zero Perturbation Branch-Point & Linearized Pole Blowup: For
+     G(h) = g(h)^2 + delta(h) with a simple interior zero 0 < |h_0| < 1 and
+     small delta(h_0) != 0, exact sqrt(G(h)) has square-root branch points at
+     h_pm = h_0 +- i sqrt(delta(h_0))/g'(h_0) + O(|delta|) inside |h| < 1
+     (forcing Maclaurin divergence before h = 1 with radius |h_pm| < 1), while
+     its first-order linearization g(h) + delta/(2 g) has a simple pole at h_0
+     with Taylor coefficients (|delta(h_0)|/(2 |g'(h_0)|)) |h_0|^{-k} even when
+     |g(0)|, |g(1)| = Omega(1) (e.g., g(h) = 1 - h/0.05, delta = 10^{-15},
+     d = 14 gives +5.508 instead of exact g(1) = -19.000).
 
 --------------------------------------------------------------------------------
 3. K_Y- & lam_1-FREE METRIC W_unit, TIGHT CARTAN & MULTIDIMENSIONAL BOUNDS
@@ -591,12 +458,13 @@ the prior O(s^4 log s) bound.
      Delta_0 = 2 mu^2 = sqrt(3) > 3/2; on a = 0, |F_0(0)| >= 0.95) in the
      single-valued variable q = exp(pi i S_tot t) for all real S_tot >= 1 at
      finite conformal radius independent of B_0 and S_tot. Orthogonally
-     decomposing one shared A_X ~ sigma GOE(s) as A_X = t B_a + A_perp locks all
-     2^s cosets simultaneously at O(log s) overhead (wrapped-Gaussian density <=
-     1.1/(sqrt(2 pi) sigma_t)), reducing Q_pt(0) from O(s^2 log s (s + ln(M K J)))
-     to O(s (s + ln(M K J))) [= O(s^2) when ln(M K J) = O(s)] on the proved
-     diagonal product envelope (or O(s log s (s + ln(M K J))) on the universal
-     mod-2r envelope). Similarly, on mu^2-normalized even unimodular Gram
+     decomposing one shared A_X ~ sigma GOE(s) per coset as A_X = t B_a + A_perp
+     and applying a union bound across all 2^s cosets (contributing the standard
+     s ln 2 term inside s + ln(M K J), with wrapped-Gaussian density <=
+     1.1/(sqrt(2 pi) sigma_t) and no joint-independence assumption), reduces
+     Q_pt(0) from O(s^2 log s (s + ln(M K J))) to O(s (s + ln(M K J))) [= O(s^2)
+     when ln(M K J) = O(s)] on the proved diagonal product envelope (or
+     O(s log s (s + ln(M K J))) on the universal mod-2r envelope). Similarly, on mu^2-normalized even unimodular Gram
      metrics at a = 0 (B_0 = G_L, lam_1^2(Y) = sqrt(3)/2; App. C.3), integer-q
      Circle-Jensen bypasses exponential kissing numbers independently of B_0.
   2. Polar-Coordinate Convex-Body Cartan (Conditional on Anchor c_0) & Parseval:
@@ -638,7 +506,8 @@ E_8 (240 kissing) and 5.94x on Leech Lambda_24 (196,560 kissing).
   1. Unclipped Strip-Margin Conservation: Under unclipped Delta_X = L_Y^t A_X L_Y
      (or unclipped c_i = 1/lam_i at large lam_1(Y)), shrinking y_0 > 0 leaves
      (beta/(2 y_0))(2^j y_0 d_a(Y)) = (1/2) B_0 K_Y lam_1^2(Y) invariant,
-     forcing unit-capped W_unit.
+     showing unclipped diagonal rescaling cannot cancel K_Y and motivating
+     unit-capped W_unit.
   2. 1D UHP Theta(s^3 log s) Floor (Framework Heuristic) & Determinant Distortion:
      Within the 1D UHP bounded-analytic Cartan framework of Theorem 3.2,
      Kabatiansky-Levenshtein [12] kissing numbers (tau_s >= 2^{0.2075 s}) and
@@ -660,10 +529,10 @@ E_8 (240 kissing) and 5.94x on Leech Lambda_24 (196,560 kissing).
      Gram conditioning is Omega(s^3) and complex-Gaussian fourth moment
      E[|Z|^4]/(E[|Z|^2])^2 = 2 caps Paley-Zygmund's certified lower bound at
      <= 1/2 (unable to prove a 2^{-s} union-bound tail); (d) on Omega_all0
-     (s = 2m, j = 1), 1D Schwarz's lemma proves |g_{1,1}(2 X_0 + 2 alpha A, 2 I_s)|
-     <= M_1 (2 R alpha)^m for every symmetric A with ||A||_2 <= R, enforcing
-     -log2 |g_{1,1}| = Omega(s log M) unconditionally at Chebyshev scale
-     alpha <= c/M.
+     (s = 2m, j = 1), 1D Schwarz's lemma proves |g_{1,1}(X_0 + alpha A, I_s)|
+     <= M_1 (2 R alpha)^m for every symmetric A with ||A||_2 <= R (evaluating
+     theta_1 at 2 Omega_all0 + 2 alpha A), enforcing -log2 |g_{1,1}| =
+     Omega(s log M) unconditionally at Chebyshev scale alpha <= c/M.
 
 --------------------------------------------------------------------------------
 4. SHIFTED O~(2^s)-SPACE SOLVER, PRECISION DECOUPLING & SHARED-ARC COMPRESSION
@@ -798,13 +667,33 @@ kappa = 2.
      W_unit-metric) deterministically from Stage-0 MV13's exact K_Y dominates
      both metrics across all Omega in F_s (prob >= 0.99, zero undetected sign
      errors).
+  5. Single-Circle Streaming Discrete Poisson-Cauchy Zero-Error Sign-Locking
+     (O(2^s J P_pc) Streaming RAM, 0% Sign Error):
+     On any closed disk |t - t_0| <= rho < delta < Re(t_0) where
+     |G_{a,j}(t)| <= M_j on |t - t_0| <= delta, sampling a single circle
+     w_m = t_0 + rho exp(2 pi i m / N) (N >= 3) across all active levels
+     simultaneously in O(N J) scalar doubling passes and accumulating only the
+     real mean modulus D_bar_{a,j} = (1/N) sum_{m=0}^{N-1} |G_{a,j}(w_m) -
+     G_{a,j}(t_0)| in O(2^s J P_pc) streaming RAM satisfies, for every t in
+     |t - t_0| <= rho (formalized in ThetaSolver.SingleCircleStreamingSignLock
+     via single_circle_finite_dft_modulus_bound):
+       |G_{a,j}(t) - G_{a,j}(t_0)| <= (N - 1) D_bar_{a,j}
+         + M_j ((rho/delta)^N / (1 - rho/delta)
+                + (rho/delta)^{N+1} / ((1 - rho/delta)(1 - (rho/delta)^N))).
+     Verifying strict inequality < (15/16) |G_{a,j}(t_0)| in outward-rounded
+     Arb arithmetic across all active (j, a) (skipping per-coset constant-disk
+     pairs already certified < 1/8 by Theorem 2.2) certifies zero-freeness and
+     0%-error unique analytic square-root sign-locking across the entire closed
+     disk with zero Circle-FFT polynomial buffers (89x-139x less Stage-1 RAM
+     than Alg A.2 with automatic Alg A.2 fallback; further sharpened by
+     log-time octave strip analyticity and adaptive-N(k) dyadic-shell aliasing).
 
 Remark (Concrete Shared-Arc RAM Compression & Step-Budget Details for Theorem 4.3):
 In part 3, the three segment-phase contributions sum to <= 1/7 + 1/40 + 1/15 =
 985 / 4200 = 0.2345 < 1/4 (App. D.3(3)). Evaluated at B = 64 against the
 unshifted J and 18%-Markov Q_c polynomial-RAM baseline, Algorithm A.3 compresses
-Stage-1 polynomial RAM by 2,012x-2,727x (4.71 PiB -> 1,811.46 GiB at k2
-s_sub = 11; 0.97 PiB -> 375.75 GiB at k3 s_sub = 12).
+Stage-1 polynomial RAM by 2,014x-2,730x (4.73 PiB -> 1,817.04 GiB at k2
+s_sub = 11; 0.98 PiB -> 376.90 GiB at k3 s_sub = 12).
 
 [Obstruction 4.4 — Odd-Characteristic Cancellation & Chebyshev Depth Conservation]
   (Full proof: Appendix D.4; algebraic cores in ThetaSolver.ShiftedDecoupledThetaAndHardness.)
@@ -887,9 +776,10 @@ s_sub = 11; 0.97 PiB -> 375.75 GiB at k3 s_sub = 12).
        round(g_1(0, i Y')) / 2 (nearest-integer rounding under two-sided
        approximation error, by sigma <-> -sigma symmetry).
 
-Remark (Concrete s = 4 Witness for Theorem 5.2(2)): At s = 4, exact Y' =
-514 I_4 + 8 W' has nearest-excluded-shell gap 2^{-4224.2} and infinite-shell
-tail <= 2^{-1160.8} (verified at 80-digit Decimal precision in reproduce.py).
+Remark (Concrete s = 4 Witness for Theorem 5.2(2)):
+At s = 4, exact Y' = 514 I_4 + 8 W' has nearest-excluded-shell gap 2^{-4224.2}
+and infinite-shell tail <= 2^{-1160.8} (verified at 80-digit Decimal precision
+in reproduce.py).
 
 [Obstruction 5.3 — Near-Identity 3^D / Diagonal-Y O*(6^s) Collapse & Structured Rank-k Remark]
   (Full proof: Appendix E.3; algebraic cores in ThetaSolver.SymplecticLatticeHardness &
@@ -901,8 +791,8 @@ tail <= 2^{-1160.8} (verified at 80-digit Decimal precision in reproduce.py).
      satisfies 4 d_k > sum_{i=1}^s d_i^{-1} (sharp for zero-diagonal X at s = 6,
      Y = I_6; nonzero X_{11} = 1/2 already defeats q = 0 at s = 5, Y = I_5),
      q-conditioning collapses all 2^{2s} real symplectic coset distances to
-     O*(6^s) = O*(2^{1.2925 D}), proving dense non-orthogonal Y is necessary
-     for real-distance hardness. Simultaneously, Theorem 4.3 refutes any
+     O*(6^s) = O*(2^{1.2925 D}), showing that diagonal Y obeying this condition
+     cannot sustain 2^{(2-o(1))s} real-distance hardness. Simultaneously, Theorem 4.3 refutes any
      2^{(2-o(1))D} = 2^{(4-o(1))s} lower bound for complex theta on S(Omega).
   2. Symplectic-Schur Covolume Compression: Along any symplectic subspace split
      J = diag(J_1, J_2), S_{22.1}(J_2^t S_{22} J_2) = I forces det(S_{22.1}) =
@@ -918,9 +808,26 @@ tail <= 2^{-1160.8} (verified at 80-digit Decimal precision in reproduce.py).
      time and O~(2^s poly(L, B)) total output space (O~(2^{s/2} poly(L, B))
      working space per streaming or single-coset output) — single-exponential
      O~(2^s poly(L, B)) at fixed k = O(1) whenever 1 / c_HS = poly(L, B) —
-     while rank-s Fredman-Chebyshev shaves 2^{Omega(sqrt(s))} on the doubling
-     phase for B = poly(s) (deg-140 error 1.74e-54). Breaking kappa = 2 on
+     while combining min-plus/XOR Fredman-Chebyshev [22] and Chan-Williams [17]
+     shaves a 2^{Omega(sqrt(s))} asymptotic factor on the doubling phase for
+     B = poly(s) (with degree-140 Chebyshev error witness 1.74e-54). Breaking kappa = 2 on
      dense full-rank inputs remains Open Problem 7.3.
+
+Table 2: Fine-Grained Symplectic Hardness & Structural Map on F_s and S(Omega) in Sp_{2s}(R)
+  Role        | Problem / Regime (Rank s, Symplectic D = 2s)            | Exact Time Exponent      | Space / Params   | Status (Section 5)
+  ------------+---------------------------------------------------------+--------------------------+------------------+-------------------------------
+  Baseline    | Normalized XOR doubling eq:double (dense rank k = s)    | 2^{2.0000 D} = 16^s      | 2^D space        | Thm 1.1 baseline (/2^{sqrt})
+  Collapse    | Near-identity ||S - I|| < 1/(4s), all 2^D cosets        | 2^{1.5850 D} = 3^D       | 2^D space        | Upper bound (Obstruction 5.3)
+  Collapse    | Diagonal-Y (4 d_k > sum d_i^{-1}) or B=0, all 2^D       | 2^{1.2925 D} = 6^s       | 2^D space        | Collapse (Obstruction 5.3)
+  Collapse    | Near-identity B = 0 bipartite, single-coset Cut-Norm    | 2^{0.5000 D} = 2^s       | poly(s)          | Greedy collapse (Section 5)
+  ------------+---------------------------------------------------------+--------------------------+------------------+-------------------------------
+  NEW ALG     | Rank-k cross-coupled complex Omega (Y_eff > 0)          | O~((C_sigma B^{3/2})^k 2^s)| O~(2^s)/2^{s/2} | 2^s polyLB: k=O(1), 1/c_HS=polyLB
+  ------------+---------------------------------------------------------+--------------------------+------------------+-------------------------------
+  NEW BARRIER | Arbitrary (s+1)-vertex Weighted Max-Cut in S(Omega)     | NP-hard (Ising min)      | sharp n = s + 1  | Lossless embed (Theorem 5.2(1))
+  NEW BARRIER | Minkowski-signed Siegel large-coord escape (s >= 5, F_s)| |p_i^*| = Theta(s) >= 3  | all s coords     | Escapes Obs 5.3 cube (Thm 5.1)
+  NEW BARRIER | Dense non-orthogonal Siegel #Max-Cut (Minkowski F_s)    | #P-hard & 2^{Omega(s)}   | 1 coset, n = s   | Outside diag-Y & cube (Thm 5.2)
+  Barrier     | Symplectic subspace Schur split S_{22.1}                | det(S_{22.1})=1/det(S11) | < 1 (S12 != 0)   | Strict compression (Obs 5.3)
+  Barrier     | Free parameters of S(Omega) vs. 2^s x 2^s APSP          | s(s+1) vs. 2^{2s}        | O(D^2) << 2^D    | Info mismatch (Obs 5.3)
 
 --------------------------------------------------------------------------------
 6. DERANDOMIZATION & UNIVERSAL ZERO-AVOIDANCE OBSTRUCTIONS
@@ -1039,19 +946,21 @@ survives at min |g_a| = 0.1235.
 
 [Obstruction 6.3 — Universal Single-Matrix Kill, Reflection-Subspace Annihilation & PIT Frontier]
   (Full proof: Appendix E.6; algebraic kills mechanized in ThetaSolver.ThetaSolverDerandomization.)
-  1. Universal Single-Matrix Adversarial Kill: No single fixed symmetric matrix
+  1. Universal Single-Matrix Adversarial Kill (Unshifted z = 0): No single fixed symmetric matrix
      A_X (Kronecker, Toeplitz, Hankel, circulant, Rademacher, or fixed GOE)
      satisfying |zeta_0 (L_W^t A_X L_W)_{ij}| <= 1/2 at node zeta_0 != 0
      (equivalently |zeta_0 mu^2 (A_X)_{ij}| <= 1/2 at Y_adv = I_s, where
      L_W = mu I_s) works universally on unsnapped (or >= (B_A +
-     log2(1/|zeta_0|))-bit) inputs in F_s: choosing sgn = +1 if
+     log2(1/|zeta_0|))-bit) unshifted (z = 0) inputs in F_s: choosing sgn = +1 if
      zeta_0 (L_W^t A_X L_W)_{01} >= 0 else -1 places X_adv = (sgn/2)(e_0 e_1^t +
      e_1 e_0^t) - zeta_0 (L_W^t A_X L_W) strictly in [-1/2, 1/2]^{s x s}_sym
      (Omega_adv = X_adv + i I_s in F_s) and annihilates all 2^{s-2} cosets with
      a_0 = a_1 = 1 at j = 1 for all tau > 0.
-  2. Codimension-(s-1) Reflection-Subspace Annihilation: Any subspace decoupling
-     coordinate q (including all diagonal perturbations) is annihilated
-     identically across all zeta and tau > 0.
+  2. Codimension-(s-1) Reflection-Subspace Annihilation: On unshifted (z = 0)
+     base instances with Y_{qj} = 0 (j != q), X_{qr} = 1/2, and X_{qj} = 0
+     (j notin {q, r}) — such as Omega_2 — any perturbation subspace decoupling
+     coordinate q (A_{qj} = 0 for j != q, including all diagonal perturbations)
+     is annihilated identically across all zeta and tau > 0.
   3. Method-of-Conditional-Expectations / PIT Barrier: At lower levels j < J
      where zeros arise, evaluating the conditional failure indicator for g_{a,j}
      is the rank-s theta evaluation problem itself, isolating uniform
@@ -1061,39 +970,253 @@ survives at min |g_a| = 0.1235.
 7. FORMAL VERIFICATION SCOPE & OPEN FRONTIERS
 --------------------------------------------------------------------------------
 - Lean 4 Formalization Scope (Transparent Statement — Details in Appendix F):
-  The companion Lean 4 (4.30.0-rc2) package (`ThetaSolver`, 14 modules) contains
-  179 public top-level theorems/lemmas, 9 public defs/structures (5 computable +
-  4 noncomputable), and 9 private helper lemmas (188 public / 197 total
-  declarations) with zero sorry, zero admit, zero native_decide, and standard
-  axioms only. It mechanizes the algebraic, lattice-geometric, matrix-
-  perturbation, finite-DFT streaming sign-locking, and combinatorial
-  inequalities underlying Sections 1-6. None of the 14 Lean modules defines Riemann theta functions, Siegel spaces H_s/F_s,
-  GOE probability spaces, holomorphic functions, Cauchy/Jensen/Blaschke/Polya/
-  Schwarz theorems, FFTs, or executable solver algorithms; several modules
-  include algebraic wrapper lemmas deducing closed-form inequalities from
-  analytic hypotheses. Complete analytic theorems and end-to-end proofs are
-  given in Appendices B-E. The companion Lean 4 package, prototype solver, and
+  The companion Lean 4 (4.36.0) package (`ThetaSolver`, 15 modules) contains
+  190 public top-level theorems/lemmas, 31 public defs/structures (27 computable +
+  4 noncomputable), 11 private helper lemmas, and 8 private witness defs (221
+  public / 240 total declarations) with zero sorry, zero admit, zero
+  native_decide, and standard axioms only. It mechanizes the algebraic,
+  lattice-geometric, matrix-perturbation, finite-DFT streaming sign-locking,
+  exact rational certificate-checking (Tier 3A), and combinatorial inequalities
+  underlying Sections 1-6. None of the 15 Lean modules defines Riemann theta
+  functions, Siegel spaces H_s/F_s, GOE probability spaces, holomorphic
+  functions, Cauchy/Jensen/Blaschke/Polya/Schwarz theorems, FFTs, or executable
+  floating-point/ball-arithmetic solver algorithms; several modules include
+  algebraic wrapper lemmas deducing closed-form inequalities from analytic
+  hypotheses. Complete analytic theorems and end-to-end proofs are given in
+  Appendices B-E. The companion Lean 4 package, prototype solver, and
   reproduce.py script (available at https://github.com/paulmillr/research)
   execute the prototype witnesses, exact rational/Decimal regressions, and
-  closed-form scaling checks under PyPy3, separating all four verification tiers
-  (Table 2 notes).
+  closed-form scaling checks under PyPy3, separating all verification tiers
+  (Table 3 and detailed ledger below).
+
+Table 3: Live Prototype, Exact-Regression & C11/FLINT Verification (Python via reproduce.py under PyPy3; C11/FLINT via c_solver/ make test & make ladder)
+  Benchmark Instance (Omega = X + i Y, Shift z) | Rank s | K_Y       | Method / Regime                | Max Error         | Notes / Space
+  ----------------------------------------------+--------+-----------+--------------------------------+-------------------+--------------------------
+  Random F_2..F_4 / Omega_2 / w*I_4 / K_3 / HKZ |  2-4   | 0.56-1.04 | Thm 4.1(k=3) / Thm 4.3(k=2)    | <=3.80e-13/2.35e-12| gap>=8.19e-6, J<=21
+  Skewed diag(1, 50, 2500) [f64 unnorm.*]       |   3    | 637.75    | Thm 4.1(k=3) / Thm 4.3(k=2)    | 2.22e-16/1.11e-16 | J_gap = 22 (*see note)
+  Ultra-Skew diag(1, 1e20, 1e40) [norm. g_a]    |   3    | 2.50e+39  | W_unit Thm 4.3 (100d Stage 0)  | 1.44e-14          | gap=1.98e-5, J=20
+  Large lam_1 (1e40 * I_3) / diag(1e20..1e40)   |   3    | 0.75/2.5e19| W_unit Thm 4.3 (100d Stage 0) | 1.88e-14/8.99e-16 | lam_1-free certified
+  Rotated U^t diag(1,1e10,1e20) U / 4D Trap     |  3, 4  | 2.5e19..  | W_unit Thm 4.3 (100d Stage 0)  | 5.42e-14/4.82e-10 | J_gap = 19, 23
+  [Shifted Normalized g_a(z, Omega) Zero-Oracle Prototype (All 8/8 Suites Live; see note*)]
+  Odd-Char Killer z=(0.5,0,0) / Real-Shift z    |   3    | 0.73-0.79 | Shifted W_unit Thm 4.3 (proto) | 8.58e-12/5.81e-13 | Breaks Obs 4.4(1)
+  F_2,3+z / Omega_2+z / Ultra-Skew+z / w=(50,50)|  2-4   | ..2.5e39  | Shifted W_unit Thm 4.3 (proto) | 4.71e-16..4.75e-12| Quasi-period. + norm. g_a
+  [High-Precision Decoupling, Shared-Arc d=1, Exact FWHT & Complex-Phase HS]
+  Skewed(1,50,2500) & Omega_2 (130d scalar S2)  |  3, 4  | 637.75/1  | Sign-Locked Thm 4.3 (1-node)   | 1.75e-128/3.52e-128| K=1, d=1 Stage 2 (single node)
+  Skewed & Omega_2 (Shared-Arc fixed-ray->120d) |  3, 4  | 637.75/1  | Shared-Arc 1-node witness      | 4.79e-118/4.83e-117| Fixed-ray d=1 1-node (vs A.3)
+  Low-Scale Exact FWHT (real & complex tau_c)   |   4    | ---       | Exact FWHT Thm 4.1 (120d)      | 4.06e-100/1.20e-102| Actual Omega in F_4 (16 cosets)
+  Complex-Phase HS Rank-(1+1) (s=4 45d; s=6)    |  4, 6  | ---       | HS Decoupling (Sec. 5 Remark)  | 4.58e-26/4.62e-15 | min_piv(Y_eff)=1.84/2.02
+  [Certified C11/FLINT 3.6.0 Ball-Arithmetic Solver (c_solver/, Arb acb_t < 2^{-B})]
+  Table-2 Stress (I_2, Odd-Char, Skew 256b, F_4)|  2-4   | 1..2.5e39 | Alg A.4 + Direct (Arb balls)   | <=4.39e-22..2.0e-80| 11/11 PASS vs FLINT acb_theta_all
+  Diff. Fuzz (s=2..5, B=64/128/512, +shift)     |  2-5   | 0.6..2.5  | Alg A.4 + Direct (Arb balls)   | <=2.45e-22..7.6e-165| 16/16 PASS; 512b s=3 in 17.8ms
+  FLINT 3.6.0 Crossover (B=64, unshifted F_s)   |  2-7   | 0.6..1.8  | Default 0%-err Stream-PC LV    | acb_overlaps PASS | s=5 3.66x; s=6 13.5x; s=7 1.65s (94x)
+  Shared-Arc d=1 RAM Mode (Alg A.3, s=2..10)    |  2-10  | 0.6..2.0  | Alg A.3 d=1 + Gap-Collapse     | acb_overlaps PASS | 288x-711x RAM; s=7 7.2s; s=10 45.9s
+  All-4^s Chars Mode (--all-chars, s=2..6)      |  2-6   | 0.6..2.5  | Level-0 FWHT + Single-Circle   | acb_overlaps PASS | 8/8 PASS (4^6=4096 chars vs FLINT)
+  Ultra-High Precision & Skew (B<=116.3M; 10^40)|  3, 6  | 10^4..10^40| Multi-Core S2 & Alg A.4 (LV)  | acb_overlaps PASS | 1M sh 9.1s (3.0x); 35M dec 5.4m (2.75x FLINT)
+  (*In the float64 unnormalized Skewed row, 4/8 cosets underflow below 10^{-308};
+   all 8 cosets are verified in normalized g_a to 1.75e-128 (Sign-Locked) and
+   4.79e-118 (Shared-Arc), while s=4 Omega_2 brute-force checks representative
+   cosets a in {0, 15}. The Python package is a small-s verification prototype
+   (storing explicit Stage-0 shortest-vector tie lists via LLL + Cholesky sphere
+   enumeration and fixed-precision cutoffs, whereas the asymptotic O~(2^s)-space
+   theorems and c_solver/ invoke MV13 ComputeVoronoi and certified ball
+   arithmetic); the companion C11/FLINT 3.6.0 rows are reproduced by c_solver/
+   `make test` and `make ladder` (not by reproduce.py), implementing Algorithms
+   A.1-A.4 plus Direct Tie-Free mode in rigorous outward-rounded Arb ball
+   arithmetic with exact Gram-matrix MV13 ComputeVoronoi + CVPP in
+   src/mv13_voronoi.c, cross-checked bit-for-bit against exact-leaf
+   Schnorr-Euchner enumeration.)
+
+- Verification Tiers & Detailed Empirical Ledger (Table 3 and reproduce.py):
+    * (i) Lean 4 algebraic/geometric/combinatorial proofs & Tier 3A kernel
+      certificate checker: 190 public theorems/lemmas across 15 modules
+      (Appendix F).
+    * (ii) Exact rational/Decimal regressions: exact Fraction VR (tol=0),
+      Cholesky sphere VR on sheared lattices, forced Las Vegas retry on I_2,
+      zero-gap fixed-point S=2^{128} and negative-gap rejection, extreme-skew
+      fuzz up to diag(1e-971,1e971), and displayed-inequality checks.
+    * (iii) Fixed-seed float64 / high-precision prototype witnesses: s=2..4 and
+      s=6 HS benchmarks above, single-perturbed-node 130d decoupling and 120d
+      fixed-ray Shared-Arc witnesses (no outer Chebyshev pass; distinct from
+      Alg A.3's geometric mesh), actual-F_4 120d FWHT, #Max-Cut s=4..12 + 80d
+      theta_1, 120d Omega_4 doubling, 160d Kronecker, live Alg A.4 trial-1
+      float64 W=4 prototype (r_out in [1.25, 1.50]; err 7.22e-16 on
+      PyPy3/CPython; h=1 Blaschke-Harnack sign-lock diagnostic 1.28e-07 <= 1.0
+      with exponent (r_lo+1)/(r_lo-1) using actual m_0, m_1 and analytic
+      outer-circle majorant), live uniform deterministic Thm 6.2(2) 1D-grid
+      continuation (err 9.55e-14 on PyPy3; 9.46e-14 on CPython), and W=16 zero-exp ldexp checks (max_de_int =
+      0; Omega_2 3.90e-14, w*I_4 1.00e-14, Skewed 2.48e-16).
+    * (iv) Closed-form cost-formula scaling evaluations (Sec. 3-4): matched
+      Q_pt and Q_circ/Q_pt ratios at s=41, 50, 210; E_8/Leech ratios;
+      Shared-Arc RAM formulas at B=64, s_sub=10..12 (unshifted J, 18%-Markov
+      Q_c baseline); Fredman deg-140 check; +4 ULP outward margin on
+      blichfeldt_rho_upper and exact_shell_log2_E verified against 50-digit
+      Decimal, not full interval proofs across libm.
+    * (v) Standalone C11/FLINT 3.6.0 certified ball-arithmetic solver
+      (c_solver/, OpenMP, Peak RSS 207.1 MB w/ s=7 FLINT): full Invariants
+      (i)-(iv) in exact fmpz/fmpq and outward-rounded Arb balls, with
+      Single-Circle Streaming Discrete Poisson-Cauchy + per-coset constant-disk
+      masking as the default 0%-error Stage-1 engine (precomputed pure-Arb
+      tail thresholds & leading terms, single-limb 64-bit Arb first pass on
+      normal d_max, zero-allocation bottom-up acb_sqr exponential stepper with
+      symmetric pair folding, slong exponents, and certified s >= 6 sub-2^{2s}
+      low-scale FWHT / parallelogram-gap O(1) collapse / Cauchy-Schwarz
+      tropical-slack sparse doubling, with automatic Alg. A.2 Circle-FFT
+      fallback); 11/11 stress cases (I_2 38.7 ms, F_3 Alg A.4 128b 64.6 ms,
+      F_3 Direct 8.6 ms, Odd-Char Killer 1.80 s, Skewed 256b 950.2 ms,
+      Ultra-Skew diag(1,1e20,1e40) 773.3 ms, Large lam_1 = 1e40 I_3 769.9 ms,
+      s=4 Omega_2 2.29 s) and 16/16 differential fuzz cases (s=2..5, B<=512,
+      total < 1 s; 512b shifted s=3 in 17.8 ms) certified via acb_overlaps
+      against FLINT 3.6.0 acb_theta_all; head-to-head B=64 crossover sweep
+      (s=2..7) shows FLINT 3.6.0 growing super-exponentially (0.66 ms ->
+      2.91 ms -> 26.52 ms -> 374.07 ms -> 6,291.18 ms -> 155,441 ms) while our
+      default 0%-error Direct path scales single-exponentially (2.07 ms ->
+      7.38 ms -> 35.00 ms -> 102.24 ms -> 466.64 ms -> 1,649.23 ms, crossing
+      over between s=4 and s=5 and beating FLINT 3.6.0 by 3.66x at s=5, 13.48x
+      at s=6, and 94.25x at s=7; classic Alg. A.2 Circle-FFT beats FLINT by
+      6.50x at s=7 in 25.30 s); growing precision B=64..2048 at s=3 stays flat
+      at 6.45 ms -> 7.50 ms, multi-core high-precision Stage 2 (combining
+      128-bit scalar theta_top_tail_bound/lock checks, an O(2^s B) top-down
+      arb_sqrt exponential stepper reusing k=0 at finalization, and
+      pair-parallel low-RAM streaming accumulation with bounded concurrency
+      `--threads 8` for high-precision FFT scratch) certifies s=3 B=10,000 bits
+      in 15.8 ms (1.11x faster than FLINT 17.5 ms, PASS), s=3 B=100,000 bits in
+      86.8 ms (3.44x faster than FLINT 298.6 ms in bench_vs_flint; 127 ms vs
+      290 ms in `make ladder` w/ 20.6 MB solver / 28.0 MB total RSS, rad =
+      2^{-100030.0}, acb_overlaps ALL_PASS + Tier-2 Cert PASS; shifted 100k
+      bits in 263 ms vs FLINT 536 ms, ALL_PASS), s=6 B=10,000 bits in 500.4 ms
+      (13.05x faster than FLINT 6.53 s, PASS), s=6 B=100,000 bits in 1.74 s
+      (Stage 2 1.29 s), s=3 B=1,000,000 bits in 1.18 s (3.54x faster than FLINT
+      4.18 s, 94.7 MB solver RSS, rad = 2^{-1000030.0}, ALL_PASS), s=3
+      B=3,321,929 bits (1M decimal digits) in 4.64 s (3.33x faster than FLINT
+      15.45 s, 298.8 MB solver RSS, rad = 2^{-3321959.0}, acb_overlaps
+      ALL_PASS), s=3 B=10,000,000 bits in 13.78 s (636 MB RSS, rad =
+      2^{-10000030.0}), s=3 B=33,219,281 bits (10M decimal digits) in 59.99 s
+      (1.95 GB RSS, rad = 2^{-33219311.0}), s=3 B=99,657,843 bits (30M decimal
+      digits) in 274.4 s (5.20 GB RSS, J_hi=31, rad = 2^{-99657873.0}), s=3
+      B=3,321,929 bits shifted (z != 0, 1M decimal digits) in 9.05 s (2.99x
+      faster than FLINT 27.01 s, 549 MB RSS, rad = 2^{-3321960.0}, acb_overlaps
+      ALL_PASS), and s=3 B=116,267,484 bits (35M decimal digits) in 321.85 s
+      (5.74 GB solver RSS, J_hi=31, rad = 2^{-116267514.0}, acb_overlaps
+      ALL_PASS vs FLINT 3.6.0 886.33 s = 2.75x faster, 10.12 GB combined RSS);
+      extreme skewness diag(1,10^k,10^{2k}) across 10^4..10^{40} keeps
+      identical M=40, J_hi=27, rad=7.05e-22 in 297.1 ms -> 459.5 ms. Optional
+      Alg. A.3 Shared-Arc d=1 mode (src/stage1_shared_arc.c, test_shared_arc)
+      reduces Stage-1 working buffers by 288x-711x vs Alg. A.2 across I_2,
+      F_3..F_6 (1.12-16.0 KB; 1.98 s at s=6 vs FLINT 6.26 s, 7.25 s at s=7 vs
+      FLINT 155.4 s = 21.4x, 23.13 s at s=8, 18.86 s at s=9, and 45.89 s at
+      s=10 with 288.0 KB, Stage 0 in 117.1 ms, Stage 2 in 78.8 ms,
+      rad=2.52e-29 < 2^{-64}). Exact Gram-matrix MV13 ComputeVoronoi
+      (src/mv13_voronoi.c, test_mv13) matches Schnorr-Euchner bit-for-bit
+      across Skewed, Ultra-Skew, Large lam_1, Sheared, F_3..F_6, and E_8
+      (n_vr=240 exact roots in 63 ms), completing Stage 0 on dense F_8..F_10
+      (n_vr=510..2046) in 66-709 ms. Single-Circle Streaming Discrete
+      Poisson-Cauchy zero-error Las Vegas (src/stage1_stream_pc.c,
+      test_stream_pc, --stream-pc; formalized in
+      ThetaSolver.SingleCircleStreamingSignLock via
+      single_circle_finite_dft_modulus_bound) verifies (N-1)*D_bar + T_alias <
+      (15/16)*|G_{a,j}(t_0)| across all active levels on ONE circle (O(NJ) vs
+      O(NJ^2)), cutting Stage-1 buffers by 101x-159x vs Alg. A.2 (8/8 PASS vs
+      FLINT: I_2 M=40 in 29.9 ms using 5.75 KB, F_3 128b in 13.5 ms, F_6 in
+      1.35 s using 56 KB vs FLINT 6.29 s, F_7 in 5.10 s using 119 KB). Certified O~(4^s) All-Characteristics mode (src/all_chars.c,
+      test_all_chars, --all-chars) achieves 100% 1-to-1 acb_overlaps parity
+      against FLINT 3.6.0 acb_theta_all across all 4^s characteristics (8/8
+      PASS through F_6 with all 4,096 chars, Stage 2 in 8.6 ms). Certified
+      sub-2^{2s} doubling in src/doubling.c (test_sub2s_doubling) combines
+      per-coset Parallelogram-Gap O(2^s) collapse, 3-band 2D-bucketed exact
+      FWHT, and sorted-d_a tropical-slack sparse doubling across s=4..12 on F_s
+      (2.45x at s=11), E_8 (4.49x via 2D-FWHT), sheared smooth delta=0.25
+      (2.76x at s=11), and D_s (2.82x at s=12 across 14.14M surviving pairs).
+      Packaged as MIT-licensed libthetasolver 1.0.0 (`make install`/`dist`,
+      CMake, pkg-config, C FFI, pure-stdlib Python ctypes bindings).
+
+- Three-Tier Certified Implementation & Proof-Carrying Verification (`c_solver/`, `lean/ThetaSolver/CertChecker.lean`):
+  The companion C11 / FLINT 3.6.0 [31] / Arb [30] library (`libthetasolver
+  1.0.0`) provides three nested layers of computational certification beyond
+  differential `acb_overlaps` against FLINT 3.6.0 `acb_theta_all` [28, 31]:
+    * Tier 1 (Pure-Arb Outward-Rounded Certification): Eliminates IEEE-754
+      `double` and fixed-shell heuristics from every certified bound via
+      adaptive monotone-ratio geometric tails (`theta_shell_E_ub_arb`,
+      `theta_top_tail_bound_arb`), pure-Arb Chebyshev truncation and
+      Blaschke-Harnack exponents, explicit Arb disk-containment
+      `|t_nxt - t_cur| <= rho` and seed-tail verification, Arb-verified
+      sparse-doubling rounding cushions, defensive symmetry/SPD entry checks,
+      exact Voronoi minimality self-checks (`theta_verify_node_voronoi_cert`),
+      and strict zero/orthogonal hint rejection (verified by
+      `test_cert_adversarial` and ASan/UBSan clean runs).
+    * Tier 2 (Independent Proof-Carrying Certificates): `--emit-cert` /
+      `theta_solve_emit_cert_json` exports a self-contained JSON witness
+      certificate (`libthetasolver-cert-v1`: exact Stage-0 matrices, exact
+      Voronoi minimizers & gaps, exact dyadic-rational Stage-1 Streaming
+      Poisson-Cauchy disk chains, Stage-2 hints, and certified output balls),
+      re-checked from scratch by the standalone pure-Python verifier
+      `c_solver/verify_cert.py` (`Fraction` + `Decimal`, zero dependency on
+      `libthetasolver`, FLINT, MV13, 4-tier doubling, or OpenMP; 4/4 full E2E
+      live passes + 6/6 tamper-rejection controls), complemented by automated
+      FLINT 3.6.0 cross-checked high-precision ladder reproduction (`make ladder`).
+    * Tier 3A (Lean 4 Kernel-Verified Certificate Checker):
+      `ThetaSolver.CertChecker` (`lean/ThetaSolver/CertChecker.lean`) and
+      `c_solver/cert_to_lean.py` move exact Stage-0 unimodularity, rational
+      LDL^t positive definiteness over R (`checkLDLT_spd_sound`), exact
+      Voronoi minimality & gap certification over R (`checkVoronoiCoset_sound`),
+      exact Lagrange partition of unity (`checkLagrangeNodes_sound`), and exact
+      dyadic-rational Stage-1 Streaming-PC disk-chain connectivity composing
+      with Theorem 4.3(5)'s `SingleCircleStreamingSignLock` module
+      (`disk_chain_sign_lock_propagation`) directly into the Lean 4 kernel (`0 sorry`, `0 native_decide`, standard
+      axioms only), verified live on exported `F_2` (`f2_live_cert_kernel_verified`)
+      and shifted `F_3` certificates.
+
+Table 4: Certified C11/FLINT 3.6.0 (`libthetasolver 1.0.0`) Head-to-Head & High-Precision Ladder
+  Benchmark Suite / Rung              | Dim s | Bits B           | FLINT 3.6.0    | `libthetasolver` | Verification / Speedup
+  ------------------------------------+-------+------------------+----------------+------------------+--------------------------------------
+  Genus Crossover (default 0%-err LV) |   5   | 64 bits          | 374.1 ms       | 102.2 ms         | 3.66x speedup (`acb_overlaps` PASS)
+  Genus Crossover (default 0%-err LV) |   6   | 64 bits          | 6,291.2 ms     | 466.6 ms         | 13.48x speedup (`acb_overlaps` PASS)
+  Genus Crossover (default 0%-err LV) |   7   | 64 bits          | 155,441.1 ms   | 1,649.2 ms       | 94.25x speedup (`acb_overlaps` PASS)
+  Shared-Arc d=1 RAM Mode (Alg. A.3)  | 7..10 | 64 bits          | 155.4 s (s=7)  | 7.25..45.89 s    | 21.4x (s=7); s=10 in 45.9 s (288 KB)
+  All 4^s Characteristics (--all-chars)| 2..6 | 64..128 bits     | `acb_theta_all`| 8/8 PASS         | 100% 1-to-1 parity (4^6 = 4,096 chars)
+  High-Precision Ladder (s=3, F_3)    |   3   | 100k (0.03M dec) | 290 ms (1t)    | 127 ms (8t, 28M) | FLINT `ALL_PASS` + Tier-2 Cert PASS
+  High-Precision Ladder (s=3, F_3)    |   3   | 1M (0.30M dec)   | 4.18 s (1t)    | 1.18 s (8t, 95M) | 3.54x speedup; FLINT `ALL_PASS`
+  High-Precision Ladder (s=3, F_3)    |   3   | 3.32M (1M dec)   | 15.45 s (1t)   | 4.64 s (8t, 299M)| 3.33x speedup; FLINT `ALL_PASS`
+  High-Precision Ladder (s=3, shifted)|   3   | 3.32M (1M dec)   | 27.01 s (1t)   | 9.05 s (8t, 549M)| 2.99x speedup; FLINT `ALL_PASS` (z != 0)
+  High-Precision Ladder (s=3, F_3)    |   3   | 116.3M (35M dec) | 886.3 s (1t)   | 321.9 s (5.74 GB)| 2.75x speedup; FLINT `ALL_PASS` (10.1 GB tot)
+  Tier 1-3A Certification & Fuzzing   | 2..12 | 48..512 bits     | `acb_overlaps` | 100% PASS        | 11 C suites + ASan/UBSan + Lean 3A
+
+[Figure 2 — Certified `libthetasolver` Empirical Scaling: (a) Super-Exponential vs. Single-Exponential Genus Crossover (s = 2..10, B = 64) and (b) High-Precision Ladder (s = 3, B = 10^5..10^9 Bits, FLINT `ALL_PASS` through 35M Decimal Digits)]
+  (Native vector plots comparing FLINT 3.6.0 `acb_theta_all`, `libthetasolver` Stream-PC LV / Shared-Arc d=1, and the multi-megabit high-precision ladder.)
 - Open Frontiers:
     * Open Problem 7.1 (Uniform PIT-Adjacent Derandomization of A_X):
       Constructing an explicit uniform deterministic poly(s, L, B)-size hitting
-      set for A_X on arbitrary tied Siegel matrices, bypassing Obstruction 6.3.
+      set for A_X (or non-diagonal z-shifts) on arbitrary tied Siegel matrices,
+      bypassing Obstruction 6.3. Subsequent multi-level obstructions rule out
+      all dyadic rational shifts (Z/2^k Z)^s and prove that any deterministic
+      non-diagonal shift hitting set in strict signed F_s requires size >=
+      floor(s/2) + 1, sharpening this frontier to superlinear / polynomial-size
+      non-dyadic hitting sets.
     * Open Problem 7.2 (General-Lattice Multidimensional Anti-Concentration &
       Poly-Step d = 1 Sign-Locking): Proving or refuting ln(1 / sup_{A in
       K_{R_k}^{Frob}} |g_{a,0}(X_0 + A, Y)|) = O(s log(s / R_k)) on general
       Conway-Thompson lattices beyond integer-q / Fourier / Carbery-Wright
       methods (Theorem 3.3(2), Obstruction 3.4), and reducing Theorem 4.3(3)'s
-      Shared-Arc step count from 2^s J Q_0^3 to poly(Q_0, s).
+      Shared-Arc step count from 2^s J Q_0^3 to poly(Q_0, s). Synchronized
+      multi-zero step counts are optimally resolved at Theta(sqrt(N)) via 2D
+      Voronoi rearrangement and Omega_all0 is shattered by torus z-shifts,
+      isolating uniform-over-F_s negative-moment integrability as the remaining
+      pure-analytic core.
     * Open Problem 7.3 (Closing the [1, 2] Exponent Window & Unifying Single-
       Exponential Dimension with Quasi-Linear Precision): Determining (a)
       whether dense full-rank complex Riemann theta evaluation across F_s breaks
       kappa = 2 below 2^{2s} or admits a succinct 2^{(2 - o(1)) s} fine-grained
-      lower bound outside Obstruction 5.3, and (b) whether single-exponential
-      dimension O~(2^{2s} poly(L)) and quasi-linear precision M(B) log B [28]
-      can be achieved simultaneously in O~(2^{2s} poly(L) M(B) log B) time.
+      lower bound outside Obstruction 5.3 (pair-free sub-2^{2s} algorithms now
+      cover bounded-covering-radius, Construction-A, and even-unimodular
+      families while large-covering-radius families like D_s^* approach
+      kappa = 2, and streaming DFT-over-buckets decouples high-K_Y bucketed
+      FWHT RAM subject to linear-anchor work conservation), and (b) whether
+      single-exponential dimension O~(2^{2s} poly(L)) and quasi-linear precision
+      M(B) log B [28] can be achieved simultaneously in O~(2^{2s} poly(L) M(B)
+      log B) time (odd-denominator 6-point auxiliary-shift duplication removes
+      the M = O(B) Chebyshev multiplier down to O(1) shifts whenever a uniform
+      non-vanishing margin eta is certified, reducing unconditional worst-case
+      M(B) log B across all F_s to the same uniform negative-moment frontier as
+      Open Problem 7.2).
 
 ================================================================================
 TECHNICAL APPENDIX
@@ -1161,7 +1284,8 @@ Algorithm A.2 (Stage 1: W=16 Gibbs Inward Circle-Cauchy-FFT & Low-Scale FWHT Swi
        (a) [Low-scale FWHT switch] If both s M(P_{fwht,m,j}) < 2^s M(P_j) and the space cap
            P_{fwht,m,j} <= 2 (P_j + s^2 + L + B) hold (where P_{fwht,m,j} = P_j +
            ceil((pi/ln 2) tau_{m,j} d_max(Y_k)) + s + 16), evaluate the XOR convolution via
-           unnormalized FWHT in O~(2^s d_j P_{fwht,m,j}) bit-ops and O~(2^s poly(L, B)) space
+           unnormalized FWHT followed by exact 2^{-s} inverse bit-shift scaling
+           in O~(2^s d_j P_{fwht,m,j}) bit-ops and O~(2^s poly(L, B)) space
            and rescale by exp(+pi tau_c d_a).
        (b) [Zero-exp ldexp doubling] Otherwise, precompute O(2^s) factored (mantissa, int_exp)
            tables per coset and evaluate G_a(h_q) via the zero-exp ldexp loop, computing gaps
@@ -1169,13 +1293,16 @@ Algorithm A.2 (Stage 1: W=16 Gibbs Inward Circle-Cauchy-FFT & Low-Scale FWHT Swi
        (c) [Deterministic middle-third radius & ray hitting scan] Restrict candidate radii to
            the middle third I_j^{mid} := [r_out[j] + L_j / 3, r_out[j+1] - L_j / 3] (width
            L_j' := L_j / 3, ensuring r_out[j+1] - r_* >= L_j / 3 and r_* - r_out[j] >= L_j / 3).
-           With inner zero-count bound N_a <= Q_0 / log2(R_an / rho) = O(Q_pt): if N_a = 0,
+           With certified inner zero-count upper bound N_a := floor(Q_0 / log2(R_an / rho)) = O(Q_pt): if N_a = 0,
            take the midpoint r_*(a) = (r_out[j] + r_out[j+1]) / 2; for N_a >= 1, test
            N_r := 3 (N_a + 1) evenly spaced endpoint-inclusive radii in I_j^{mid} and
            N_theta := 2 N_a + 1 evenly spaced anchor rays theta_*(a) in [0, 2 pi) sequentially
-           (App. D.1(1) guarantees a good radius with -log2 |G_a| <= Q_circ^{det} =
-           O(Q_pt log Q_pt) and zero extra failure probability, and by pigeonhole at least
-           one of the 2 N_a + 1 rays avoids all <= N_a inner zeros). On the first candidate passing invariant (iii)
+           (App. D.1(1) guarantees a good radius with -log2 |g_a| <= Q_circ^{det} =
+           O(Q_pt log Q_pt) — hence -log2 |G_a| <= 2 Q_circ^{det}, matching invariant (iii) —
+           and zero extra failure probability, and by pigeonhole over the
+           2 N_a + 1 pairwise-disjoint sectors of half-width pi / (2 N_a + 1), at least
+           N_a + 1 >= 2 rays maintain quantitative angular separation >= pi / (2 N_a + 1)
+           from all <= N_a inner zeros). On the first candidate passing invariant (iii)
            below, extract the holomorphic square root f_a on |h| = r_*(a) via inward transfer
            r_out[j+1] -> r_*(a) -> r_out[j], tracking sign continuity from h_{j,a} at h = 0
            along ray theta_*(a) and around |h| = r_*(a) (in ball arithmetic, evaluating sqrt(G)
@@ -1188,8 +1315,8 @@ Algorithm A.2 (Stage 1: W=16 Gibbs Inward Circle-Cauchy-FFT & Low-Scale FWHT Swi
 Algorithm A.3 (Optional Stage-1 Alternate: Shared-Arc d=1 Monte Carlo Memory-Compression Mode)
   Input : Same as Algorithm A.2, plus Q_0 := max_j Q_pt(j) + log2(M_strip), Borel-Caratheodory
           factorization radius R_bc := 4.0 (inside D(0, R_an = 14.4) on Ray 1 and D(1, R_an^{(2)}
-          = 13.4) on Ray 2), outer-harmonic bound M_log = O(Q_0) on |h| <= 4.0, zero-count bound
-          N_tot <= 2^{s+1} J N_bc < 2^{s+1} J Q_0 (both tables per (k, m)), per-(k, m) tolerance
+          = 13.4) on Ray 2), outer-harmonic bound M_log = O(Q_0) on |h| <= 4.0, certified zero-count
+          upper bound N_tot := 2^{s+1} J floor(Q_0 ln 2 / ln(13.4 / 4.0)) < 2^{s+1} J Q_0 (both tables per (k, m)), per-(k, m) tolerance
           p_fail := 0.001 / (M K), angular exclusion delta_ang := pi * p_fail / (48 N_tot)
           (N_tot >= 1), and Cauchy endpoint radius r_end := (rho / (8 M_strip)) 2^{-max_j Q_pt(j)}.
           [Monte Carlo mode, not zero-error Las Vegas; executed in ball arithmetic at P_arc bits.]
@@ -1230,8 +1357,8 @@ Algorithm A.4 (Unified Shifted Sign-Locked Decoupled Solver — Main kappa = 2)
        (dominating max(J_seed^{max}, ceil(log2((B + g_lam + s + 16) / Delta_floor))) for all
        s >= 1, B >= 1), K^{max} := ceil(J_hi^{max} ln 2 / (-ln(15/16))),
        Delta_floor := mu^2 / (1500 (s + 2) (2 sqrt(2s) + 6) M^2 2^{3s}),
-       Q_pt^{max} := Q_pt(0; M, K^{max}, J_hi^{max}) (closed-form App. C.2(2)),
-       Q_circ^{max} := Q_circ^{det}(0; M, K^{max}, J_hi^{max}) (closed-form App. D.1(1)),
+       Q_pt^{max} := ceil(Q_pt(0; M, K^{max}, J_hi^{max})) (explicit closed-form App. C.2(2)),
+       Q_circ^{max} := ceil(Q_circ^{det}(0; M, K^{max}, J_hi^{max})) (explicit closed-form App. D.1(1)),
        M_an^{max} := E(0.10 (1 - 1/(16(s+2))) mu^2) = 2^{O(s log s)},
        J_seed^{max} := max(0, ceil(log2((4 s log2(s + 2) + 16) / Delta_floor))) [C_1 = 4],
        P_sign := 16 (J_seed^{max} + 1)^2 (Q_pt^{max} + Q_circ^{max} + ceil(log2 M_an^{max}) + s + 4)
@@ -1297,11 +1424,14 @@ Algorithm A.4 (Unified Shifted Sign-Locked Decoupled Solver — Main kappa = 2)
          Algorithm A.2 (default Las Vegas mode, prob >= 0.99) — or optional Algorithm A.3
          (Shared-Arc Monte Carlo mode, total solver prob >= 0.98915) — from j = J_init down to 0
          to obtain hints h_{j,a}^{(0)}, h_{j,a}^{(z)} for 0 <= j <= J_seed. For high levels
-         J_seed < j < J_hi, set h_{j,a} := s_{j,a} directly from the unique-minimizer leading
-         term (since |g_{j,a} - s_{j,a}| <= 1/8 guarantees Re(h_{j,a} conj(g_{j,a})) >=
-         (3/4) |h_{j,a}| |g_{j,a}| without Stage-1 hints).
+         J_seed < j < J_hi, set h_{j,a} := s_{j,a} directly from the leading shortest-vector
+         term (antipodal pair {+-v_*(a; 0)} of modulus 2 for a != 0 unshifted; unique shortest
+         vector of modulus 1 for a = 0 and all shifted; |g_{j,a} - s_{j,a}| <= 1/8 guarantees
+         Re(h_{j,a} conj(g_{j,a})) >= (3/4) |h_{j,a}| |g_{j,a}| without Stage-1 hints).
      (d) Stage 2 (precision P_hi = B + O(J_hi (s + Q_pt) + log log M), single scalar pass K=1, d=1):
-         Initialize g_{J_hi, a} from single shortest vectors; for j = J_hi - 1 down to 0,
+         Initialize g_{J_hi, a} from the leading shortest-vector term s_{J_hi, a} (antipodal pair
+         of modulus 2 for a != 0 unshifted; unique shortest vector of modulus 1 for a = 0 and all
+         shifted); for j = J_hi - 1 down to 0,
          compute G_{j,a} at tau = 1 (using exact low-scale FWHT when both speed and space cap
          hold) and take the unique square root with Re(w conj(h_{j,a})) >= (3/4) |w| |h_{j,a}|.
   5. Convert each node's g_{a,0}(z_k, Omega_k) to the centered holomorphic family
@@ -1456,19 +1586,27 @@ B.2 Proof of Obstruction 1.2 (Precision-Oracle, FWHT & Cascading-Zero Walls)
     for D = 152..212, B/D = 6.0..25.5).
   - Monte Carlo DGS: The Omega(2^{2B}) sample lower bound holds for (i) sample-mean estimators
     on constant-variance phases (E[|mu_hat_N - E[Z]|^2] = Var(Z)/N = Omega(1/N)), and (ii) any
-    estimator over a shared-support bounded phase family such as Rademacher/Bernoulli phases on
-    {-1, +1} distinguishing E[Z] = 0 from E[Z] = 2^{-B}, where D_KL = Theta(2^{-2B}) forces
-    N = Omega(2^{2B}) by Le Cam's two-point lemma.
+    estimator over a constant-variance shared-support bounded phase family (such as unit-modulus
+    Rademacher/Bernoulli phases on {-1, +1}, where Var(Z) = Omega(1)) distinguishing E[Z] = 0
+    from E[Z] = 2^{-B}, where D_KL = Theta(2^{-2B}) forces N = Omega(2^{2B}) by Le Cam's
+    two-point lemma.
   (2) Cascading Precision Halving & 2^s Sign Ambiguity:
   - Let Omega_m = bigoplus_{r=1}^m B_r with B_r = [[i, 2^{-r}], [2^{-r}, i]] in H_2 (so
     Omega_m in F_{2m}). At level j in {1, ..., m}, 2^j B_j = [[2^j i, 1], [1, 2^j i]]. On
     (a_1, a_2) = (1, 1), pairing (v_1, v_2) in (Z + 1/2)^2 with (-v_1, v_2) preserves Y-norm
     while negating X-phase 2 pi v_1 v_2 = pi/2 (mod pi), cancelling to 0 identically. Tensoring
     yields 2^{2m-2} identically vanishing even cosets at each level j = 1..m, with a = (1,...,1)
-    common to every level. Injecting a non-cancelling positive top-level perturbation delta > 0
-    along a = (1,...,1) at j = m yields e_{k+1} >= sqrt(c e_k) at each downward step k = 0..m-1,
-    giving e_m = Omega(e_0^{2^{-m}}) and forcing P_init = Omega(2^{s/2} B) for naive backward
-    square-root doubling even with an exact unit-phase branch oracle.
+    common to every level. Injecting a positive top-level rounding perturbation e_0 = delta > 0
+    into theta_a(0, 2^m Omega_m) (where the exact value is 0) enters the next downward doubling
+    sum G_{j-1,a} = sum_c theta_{a xor c}(0, 2^j Omega_m) theta_c(0, 2^j Omega_m) linearly via
+    the non-vanishing zero-characteristic partner c = 0 (whose block values satisfy
+    theta_{(0,0)}(0, 2^j B_r) = 1 + O(e^{-2 pi}) = Omega(1), bounded away from 0 uniformly
+    across r, j), yielding |G_{j-1,a}| = |2 theta_0(0, 2^j Omega_m) e_k + O(e_k^2)| >= c e_k
+    for a uniform c > 0 (for small e_k) and hence e_{k+1} = sqrt(|G_{j-1,a}|) >= sqrt(c e_k)
+    at each downward step k = 0..m-1. Iterating (SubquadraticThetaDoubling) gives
+    e_m = Omega(e_0^{2^{-m}}), so achieving e_m <= 2^{-B} forces e_0 <= 2^{-Omega(2^m B)}, i.e.,
+    initial working precision P_init = Omega(2^{s/2} B) for naive backward square-root doubling
+    even with an exact unit-phase branch oracle.
   - Shifting Omega -> Omega + 4 diag(u) (u in {0, 1}^s) changes the doubled quadratic form by
     sum_i 2 u_i (2 n_i + c_i)^2 in 2 Z (fixing all theta_c(0, 2 Omega)), while multiplying
     theta_a(0, Omega) by (-1)^{a^t u} at level 0, realizing all 2^s sign flips. QED.
@@ -1502,9 +1640,9 @@ B.4 Proof of Theorem 2.2 (Universal Mod-2r Shell Packing & d_max-Free Envelope)
      <= Q_Y(v) - d_a(Y) < r^2 lambda_1^2} (|A_r| <= (2 r)^s).
      - Whenever Im(2^j Omega(zeta)) >= (1/2) 2^j tau Y, each term in A_r has modulus <=
        exp(-c_0 (r-1)^2) with c_0 = (pi/2) 2^j tau lambda_1^2(Y) >= pi sqrt(3)/4 > 1.36, so
-       |theta_a(0, 2^j Omega(zeta))| <= sum_{r>=1} (2 r)^s exp(-c_0 (r - 1)^2) = 2^{Theta(s log s)}.
+       |theta_a(0, 2^j Omega(zeta))| <= sum_{r>=1} (2 r)^s exp(-c_0 (r - 1)^2) = 2^{O(s log s)}.
      - Along scalar imaginary paths tau(h) Y_k (Re tau(h) >= (1/2) tau), exp(pi 2^j tau(h) d_a(Y_k))
-       cancels d_a(Y_k), giving the identical d_max-free 2^{Theta(s log s)} envelope.
+       cancels d_a(Y_k), giving the identical d_max-free 2^{O(s log s)} envelope.
      - Outside S_a(lambda_1^2) (r >= 2), sum_{r>=2} (2 r)^s exp(-pi 2^J lambda_1^2 (r-1)^2) <
        2^{-P} once J = max(0, ceil(log2((s + P) / lambda_1^2(Y)))) + O(1). QED.
 
@@ -1521,11 +1659,18 @@ B.5 Proof of Obstruction 2.3 (Siegel-Corner Phase Flip, HKZ Strip Collapse & Pol
      For X = (1/2) e_1 e_1^t, positivity Y + t_I X > 0 requires |t_I| ||R^{-t} X R^{-1}||_2 < 1,
      collapsing the analyticity strip half-width to rho_max = 2 / ||R^{-t} e_1||_2^2 =
      Theta(2^{-1.170 s}) and forcing Omega(2^{1.170 s}) uniform continuation steps.
-  3. Interior-Zero Perturbation Pole Blowup: If G(h) = g(h)^2 + delta(h) with simple zero
-     h_0 in (0, 1) and delta(h_0) != 0, then sqrt(g^2 + delta) = g + delta/(2 g) + ... has a
-     simple pole at h_0 with residue delta(h_0)/(2 g'(h_0)); Cauchy's formula forces k-th
-     Taylor coefficients of size (|delta(h_0)| / (2 |g'(h_0)|)) |h_0|^{-k}, exploding before
-     h = 1 even when |g(0)|, |g(1)| = Omega(1). QED.
+  3. Interior-Zero Perturbation Branch-Point & Linearized Pole Blowup: If G(h) = g(h)^2 +
+     delta(h) with a simple zero h_0 in (0, 1) (g'(h_0) != 0) and small delta(h_0) != 0, then
+     (i) the exact square root sqrt(G(h)) is analytic at h_0 (value +-sqrt(delta(h_0))) and has
+     square-root branch points at the roots h_pm = h_0 +- i sqrt(delta(h_0)) / g'(h_0) +
+     O(|delta|) of g(h)^2 + delta(h) = 0; for small |delta(h_0)|, |h_pm| = sqrt(h_0^2 +
+     O(|delta|)) < 1, so by Cauchy-Hadamard the Maclaurin series of sqrt(G(h)) around h = 0 has
+     radius of convergence |h_pm| < 1 and diverges before h = 1 (while the error at h_0 jumps
+     to sqrt(|delta(h_0)|) >> |delta(h_0)|); and (ii) expanding to first order in delta yields
+     the linearized perturbation g(h) + delta(h)/(2 g(h)), which has a simple pole at h_0 with
+     residue delta(h_0)/(2 g'(h_0)) and k-th Taylor coefficients of magnitude
+     (|delta(h_0)| / (2 |g'(h_0)|)) |h_0|^{-k} (mechanized in CauchyComplexThetaDoubling),
+     exploding before h = 1 even when |g(0)|, |g(1)| = Omega(1). QED.
 
 --------------------------------------------------------------------------------
 APPENDIX C — COMPLETE PROOFS FOR SECTION 3
@@ -1573,13 +1718,16 @@ C.1 Proof of Theorem 3.1 (Unit-Capped Successive-Minima Metric W_unit & Abel Bou
      slack.
      - Continuous-to-dyadic coupling: Couple the B_draw-bit dyadic draws (A_X_hat, A_Y_hat,
        a_u_hat, a_w_hat) to continuous draws (A_X, A_Y, a_u, a_w) by entrywise rounding
-       (|hat - cont| <= 2^{-p_G}, p_G = B_draw). Prove all Cartan (using continuous orthogonal
-       projection independence), norm, and tie-breaking bounds on the continuous draw with a 1%
-       margin (inflating 1176.6 to 1188.4 < 1500). For p_G = Theta(s + Q_pt + log(1/Delta_floor)
-       + log(M K J) + log(1 + d_max(Y))) = poly(s, L, log B), rounding shifts spectral/l2 norms
-       by <= s 2^{-p_G}, gaps by < (1/100) Delta_floor, and theta values by < (1/100) 2^{-Q_pt},
-       so every realization in the continuous >= 0.99 good event stays in the rounded good
-       event (Pr[rounded good] >= 0.99 without discrete conditional-independence issues). QED.
+       (|hat - cont| <= 2^{-p_G}, p_G = B_draw). All Cartan (using continuous orthogonal
+       projection independence), norm, and tie-breaking bounds in Appendices C.2 and D.1-D.3
+       hold on the continuous draw with a 1% margin (inflating 1176.6 to 1188.4 < 1500). By
+       Cauchy's derivative bound on the Theorem 2.2 strip (|nabla_Omega g_{a,j}| <=
+       O(s M_an 2^j)), choosing p_G = Theta(s + Q_pt + log(1/Delta_floor) + log(M K J) +
+       log(1 + d_max(Y))) = poly(s, L, log B) ensures entrywise rounding shifts spectral/l2
+       norms by <= s 2^{-p_G}, gaps by < (1/100) Delta_floor, and theta values by < (1/100)
+       2^{-Q_pt} uniformly on the good event, so every realization in the continuous >= 0.99
+       good event remains in the rounded good event (Pr[rounded good] >= 0.99 without discrete
+       conditional-independence issues). QED.
 
 C.2 Proof of Theorem 3.2 (Improved O(s^3 log s) 1D UHP Cartan Upper Bound & Frobenius Tie-Breaking)
   1. Near-Vector Gap (31/64), Cylinder Exclusion (4/9 -> 1.3927 / 0.95) & Disjoint-Ball Slab Packing:
@@ -1623,8 +1771,15 @@ C.2 Proof of Theorem 3.2 (Improved O(s^3 log s) 1D UHP Cartan Upper Bound & Frob
        at 2^j tau_m >= 1 gives t_{1D}(s) <= 2 exp(-pi (3967/4096) mu^2) / (1 - exp(-pi (7/64) mu^2))
        = 0.557284 < 0.5573 (at s = 1, 2 - t_{1D}(1) - 0.05 = 1.390212 > 1.3902). Keeping the
        outside-cylinder tail <= 0.05 yields
-           |h(x_m + i beta)| >= 2 - 0.5573 - 0.05 = 1.3927 > 1.3902 > 0.95   (a != 0, s >= 2),
-       and |h(x_m + i beta)| >= 1 - 0.05 = 0.95 on a = 0 (no cylinder exception).
+           |h(x_m + i beta)| >= 2 - 0.5573 - 0.05 = 1.3927 > 1.3902 > 0.95   (a != 0, s >= 2).
+     - Zero coset a = 0 (u_0 = v_0 = 0; standalone s-dim radial ball packing): For a = 0,
+       B_proj = I_s acts isotropically on all nonzero v in Z^s, which satisfy ||u_v||_2 >= mu
+       and pairwise separation ||u_v - u_{v'}||_2 >= mu (no cylinder axis or exceptional
+       vectors). Disjoint s-balls of radius mu / 2 inside B_s(0, R + mu / 2) bound the radial
+       count by N_0(R) <= (2 R / mu + 1)^s. Since Q_{Y_k}(v) >= 0, Riemann-Stieltjes
+       integration over R >= mu at B_0 = c_B^{prov} s (c_B^{prov} = 8, pi B_0 R^2 = 4 pi sqrt(3)
+       s x^2 with x = R / mu >= 1) gives sum_{v != 0} exp(-pi B_0 ||u_v||_2^2) <= 0.01 < 0.05,
+       yielding |h(x_m + i beta)| >= 1 - 0.05 = 0.95 and B_0(0) = O(s) directly for a = 0.
      - Disjoint-ball longitudinal-slab (s-1)-dim packing & Stieltjes tail (B_0(0) = O(s)):
        Outside w_v > R_0 := (4/9) mu, write u_v = t_v u_hat_0 + r_v (w_v = ||r_v||_2). Since
        Q_{Y_k}(v) - Q_{Y_k}(v_0) >= (1 - delta_Y) Delta_v(Y) - delta_Y (s/2) mu^2 (shift
@@ -1684,9 +1839,17 @@ C.2 Proof of Theorem 3.2 (Improved O(s^3 log s) 1D UHP Cartan Upper Bound & Frob
        Pulling back via |v_m'(x)| >= c_Im(q)/y_0, summing over all n_int subintervals
        (n_int * y_0 <= X_max + y_0, cancelling 2^j), and multiplying by 1/(sqrt(2 pi) sigma_x)
        with union-bound budget 0.0024 / (2^s M K J) (0.0024 unshifted + 0.0024 shifted) yields
-           Q_pt(j) = O((q + 1) * ln(M_strip / c_0) * (s + ln(M K J))),
-       giving O(s^2 log s * (s + ln(M K J))) at j = 0 (q = O(s), ln(M_strip/c_0) = O(s log s))
-       and O(s^2 * (s + ln(M K J))) for j >= log2 s (q = O(1), large-j strip bound O(s^2)).
+           Q_pt(j) = O((q + 1) * ln(M_strip / c_0) * (s + ln(M K J))).
+       Here Im(2^j Omega(z)) >= (S_tot - u) Y_k - u W_unit on {Im(z) > -y_0}, where S_tot - u >=
+       (1/2) S_tot and Theorem 3.1's Abel bound bounds the excess W_unit term by O(u s), giving
+       ln(M_strip / c_0) = O(s log s + u s). Because u = min((1/2) S_tot, B_0(j)) with B_0(j) =
+       O(s) and q = B_0(j) / (2 u), the product obeys
+           (q + 1) ln(M_strip / c_0) = O((B_0 / u + 1) (s log s + u s))
+                                     = O(B_0 s + (B_0 / u) s log s + u s) = O(s^2 log s)
+       uniformly for all j >= 0: specifically, at j = 0 (u = O(1)), q = O(s) and
+       ln(M_strip / c_0) = O(s log s) give Q_pt(0) = O(s^2 log s * (s + ln(M K J))), while for
+       large j (S_tot >= 2 B_0, u = B_0 = O(s)), q = 1/2 = O(1) and ln(M_strip / c_0) = O(s^2)
+       give Q_pt(j) = O(s^2 * (s + ln(M K J))).
   3. Universal Frobenius Rank-2 Separation & Unified Constant 1500:
      Expanding <u u^t, v v^t>_F = (u . v)^2 gives
          2 ||u u^t - v v^t||_F^2 = ||u - v||^2 ||u + v||^2 + (||u||^2 - ||v||^2)^2.
@@ -1816,7 +1979,8 @@ C.4 Proof of Obstruction 3.4 (Strip-Margin Conservation, Det Distortion & Multid
        Paley-Zygmund lower bound at (1 - theta)^2 / 2 <= 1/2 (certified failure upper bound >= 1/2,
        unable to certify a 2^{-s} tail).
      - Universal Schwarz Omega(s log M) floor on Omega_all0 (s = 2 m, j = 1): By Appendix C.3(3),
-       for every symmetric A with ||A||_2 <= R, f_A(z) := g_{1,1}(2 X_0 + 2 z A, 2 I_s) has a
+       for every symmetric A with ||A||_2 <= R, f_A(z) := g_{1,1}(X_0 + z A, I_s) (which
+       evaluates theta_1 at 2 (X_0 + z A + i I_s) = 2 Omega_all0 + 2 z A) has a
        zero of order >= m at z = 0 and |f_A(z)| <= M_1 on |z| <= 1/(2 R). Applying Schwarz's
        lemma to f_A(z) / (2 R z)^m gives |f_A(alpha)| <= M_1 (2 R alpha)^m, forcing
        -log2 |f_A(alpha)| >= m log2(M / (2 c R)) - log2 M_1 = Omega(s log M) at alpha <= c/M. QED.
@@ -1837,7 +2001,8 @@ D.1 Proof of Theorem 4.1 (W=16 Gibbs Inward Circle-FFT, Zero-exp ldexp & Exact F
      - Deterministic 90% pointwise Blaschke middle-third bound (Alg. A.2): Restrict candidate
        radii to the middle third I_j^{mid} := [r_out[j] + L_j/3, r_out[j+1] - L_j/3] (width
        L_j' := L_j/3, guaranteeing r_out[j+1] - r_* >= L_j/3 and r_* - r_out[j] >= L_j/3). For
-       inner zeros |h_l| <= rho (count N_a <= L_0 / log(R_an / rho) = O(Q_pt)): if N_a = 0, pick
+       inner zeros |h_l| <= rho (with certified upper bound N_a := floor(L_0 / log(R_an / rho)) =
+       O(Q_pt)): if N_a = 0, pick
        the midpoint directly. For N_a >= 1, excluding union_{l=1}^{N_a} (|h_l| - eps_r, |h_l| +
        eps_r) with eps_r := 0.05 L_j' / N_a removes <= 0.10 L_j' and leaves <= N_a + 1 good
        intervals of total measure >= 0.90 L_j' (at least one of width >= 0.90 L_j' / (N_a + 1)).
@@ -1847,7 +2012,10 @@ D.1 Proof of Theorem 4.1 (W=16 Gibbs Inward Circle-FFT, Zero-exp ldexp & Exact F
        Q_circ^{det}(j) = O(Q_pt log Q_pt) deterministically. Without locating zeros h_l, testing
        the evenly spaced grid of N_r = 3 (N_a + 1) candidates in I_j^{mid} (spacing
        L_j' / (3 N_a + 2) < 0.90 L_j' / (N_a + 1)) sequentially against invariant (iii) is
-       guaranteed to hit a certifying radius with zero extra failure probability.
+       guaranteed to hit a certifying radius with zero extra failure probability, while
+       the 2 N_a + 1 pairwise-disjoint angular sectors of half-width pi / (2 N_a + 1)
+       around the N_theta = 2 N_a + 1 anchor rays guarantee at least N_a + 1 >= 2 rays at
+       quantitative angular distance >= pi / (2 N_a + 1) from every inner zero.
        Remark (18% Markov bound for uniform-random r): Averaging Phi(r) := sum_{l=1}^{N_a}
        ln(2 rho / |r - |h_l||) over r ~ Unif(I_j) via (1/L_j) int_{-L_j/2}^{L_j/2} ln(C/|u|) du
        = ln(2 e C / L_j) gives N_a ln(4 e rho / L_j) (and N_a ln(2 e D_max / L_j) for chord
@@ -1916,7 +2084,7 @@ D.1 Proof of Theorem 4.1 (W=16 Gibbs Inward Circle-FFT, Zero-exp ldexp & Exact F
        Re(p(0) conj(g(0))) > 0, and 2 eps_tot < m_p^2, we have |G(h) - p(h)^2| < (1/2) |p(h)|^2
        across |h| <= r_*, so Rouche's theorem certifies G is zero-free on |h| <= r_* with
        Re(g(h) / p(h)) > 1 / sqrt(2) and |p(h) + g(h)| >= m_p, yielding
-       yields sup_{|h| <= r_out[j]} |p(h) - g(h)| <= eps_tot / m_p with unit exponent (E_j = 1);
+       sup_{|h| <= r_out[j]} |p(h) - g(h)| <= eps_tot / m_p with unit exponent (E_j = 1);
        and (c) Single-Circle Finite-DFT Zero-Error Streaming Sign-Locking (formalized in
        ThetaSolver.SingleCircleStreamingSignLock via single_circle_finite_dft_modulus_bound,
        single_circle_zero_free_sign_lock, and single_circle_top_down_level_induction_and_linear_work):
@@ -1948,7 +2116,8 @@ D.1 Proof of Theorem 4.1 (W=16 Gibbs Inward Circle-FFT, Zero-exp ldexp & Exact F
      and O(2^s N_fft) space (gaps computed on the fly).
   4. Certified Low-Scale FWHT Switch:
      Writing G_{j,a} = exp(+pi tau_c d_a) (f * f)_a with f_c = exp(-pi tau_c d_c) g_c evaluates
-     the XOR convolution in O(s 2^s) additions and 2^s multiplications. Rescaling by
+     the XOR convolution via two unnormalized FWHTs plus exact 2^{-s} inverse bit-shift scaling
+     in O(s 2^s) additions and 2^s multiplications. Rescaling by
      |exp(+pi tau_c d_a)| <= exp(pi Re(tau_c) d_max(Y)) amplifies rounding error by <=
      Delta_{m,j} := ceil((pi/ln 2) tau_{m,j} d_max(Y)) + s + 16 bits. At precision P_{fwht,m,j}
      = P_j + Delta_{m,j}, this certifies G_{j,a} to error <= 2^{-P_j} whenever both
@@ -2006,15 +2175,22 @@ D.3 Proof of Theorem 4.3 (Shifted O~(2^s)-Space Solver, Precision Decoupling & S
      - Coupled Linear Shifts, (29/32) Confinement & Centered-Identity Anchoring:
        Setting Delta_u = -Delta_X t' + L_W^t a_u and Delta_w = -Delta_Y t' + L_W^t a_w shifts
        the quadratic+linear form at zeta_k by zeta_k [(v - t')^t L_W^t A_Y L_W (v - t') +
-       2 (v - t')^t L_W^t a_w]. For v outside S_a(lam_1^2(Y); t') (Delta_v := Q_Y(v - t') -
-       d_a(Y; t') >= lam_1^2(Y) >= mu^2), let x_v = ||L_W(v - t')||_2, x_0 = ||L_W(v_0 - t')||_2.
-       Theorem 3.1's Abel bound gives x_v^2 + x_0^2 <= ((s + 2)/2) Delta_v and x_v + x_0 <=
-       sqrt(s + 2) sqrt(Delta_v). Under Algorithm A.4's parameters (r_0 = 1/4, sigma_w =
-       sigma_{0,Y}/sqrt(2), ||a_w||_2 <= (sqrt(s) + 6) sigma_w), eta_w := 2 |zeta_k| ||a_w||_2
+       2 (v - t')^t L_W^t a_w]. Let v_0 := v_*(Y; t') be the unperturbed minimizer; for any
+       v outside S_a(lam_1^2(Y); t') (Delta_v := Q_Y(v - t') - d_a(Y; t') >= lam_1^2(Y) >= mu^2),
+       set x_v = ||L_W(v - t')||_2, x_0 = ||L_W(v_0 - t')||_2.
+       Theorem 3.1's Abel bound (applying verbatim to the shifted coset Z^s + a/2 - t') gives
+       x_v^2 + x_0^2 <= ((s + 2)/2) Delta_v and x_v + x_0 <= sqrt(s + 2) sqrt(Delta_v). Under
+       Algorithm A.4's parameters (r_0 = 1/4, sigma_w = sigma_{0,Y}/sqrt(2),
+       ||a_w||_2 <= (sqrt(s) + 6) sigma_w), eta_w := 2 |zeta_k| ||a_w||_2
        <= 1 / (8 sqrt(2) (s + 2)) <= mu / (16 sqrt(s + 2)) (mechanized in
        certified_params_imply_linear_confinement_hyp). With delta_Y <= 1/(16(s + 2)), we get
        delta_Y (x_v^2 + x_0^2) <= (1/32) Delta_v and eta_w (x_v + x_0) <= (1/16) Delta_v =
-       (2/32) Delta_v, proving Delta_v(Y_k; t_k) >= (29/32) Delta_v(Y; t') for all s >= 1.
+       (2/32) Delta_v; since the perturbed minimizer v_* := v_*(Y_k; t_k) satisfies
+       Q_{Y_k}(v_* - t_k) <= Q_{Y_k}(v_0 - t_k), this proves
+       Delta_v(Y_k; t_k) >= Q_{Y_k}(v - t_k) - Q_{Y_k}(v_0 - t_k) >= (29/32) Delta_v(Y; t')
+       for all s >= 1 (forcing v_* in S_a(lam_1^2(Y); t') with Delta_{v_*}(Y; t') < 0.15 mu^2
+       and ||L_{W,hat}(v_* - t')||_2^2 <= (s/4 + 0.15) mu^2).
+       Conditioning on (A_Y, a_w) fixes (Y_k, t_k, v_*) independently of (A_X, a_u).
        Decomposing (A_X, a_u) (sigma_u = sqrt(2) sigma_X) orthogonally along the 1D ray
        sgn(zeta_k) lam (I_s, -L_{W,hat}(v_* - t')) + (A_perp, a_u_perp) gives independent scalar
        lam with variance sigma_t^2 = 2 sigma_0^2 / (s + ||L_{W,hat}(v_* - t')||_2^2) =
@@ -2029,11 +2205,16 @@ D.3 Proof of Theorem 4.3 (Shifted O~(2^s)-Space Solver, Precision Decoupling & S
                                    + i pi 2^j |zeta_k| z ||L_{W,hat} v_*||^2)
                                * theta_a(2^j z_k^{(m)}(z), 2^j Omega_k^{(m)}(z)).
        Then: (a) on {Im(z) > -y_0} with capped strip depth u := min((1/6) S_tot, 1) (y_0 =
-       u / (2^j |zeta_k|)), (v - v_*)^t W_{unit,hat} (v - v_*) <= 2 (1 - delta_Y)^{-1}
-       (v - t_k)^t Y_k (v - t_k) + 2 (t_k - v_*)^t W_{unit,hat} (t_k - v_*) keeps real damping
-       >= (3/5) S_tot (v - t_k)^t Y_k (v - t_k) - O(s), so |h_sh(z)| <= M_strip = 2^{O(s log s)};
+       u / (2^j |zeta_k|)), applying Theorem 3.1(3)'s excess-aware Abel bound to
+       ||L_{W,hat}(v - v_*)||^2 <= 2 ||L_{W,hat}(v - t')||^2 + 2 ||L_{W,hat}(v_* - t')||^2
+       together with (mu^2 / lam_1^2(Y)) Delta_v(Y; t') <= max(mu^2, (32/29) Delta_v(Y_k; t_k))
+       (from (29/32) confinement above) gives the K_Y- and lam_1-free bound
+       ||L_{W,hat}(v - v_*)||^2 <= (64/29) Delta_v(Y_k; t_k) + (s + 2.3) mu^2, keeping net real
+       damping >= (S_tot - (64/29) u) Delta_v(Y_k; t_k) - O(s) >= (55/87) S_tot Delta_v(Y_k; t_k)
+       - O(s) > (3/5) S_tot Delta_v(Y_k; t_k) - O(s), so |h_sh(z)| <= M_strip = 2^{O(s log s)};
        (b) |h_sh(z)| = |g_{a,j}| on z in R; and (c) at beta = B_0^{sh} / (2^j |zeta_k|)
-       (B_0^{sh} = O(s)), the v = v_* term has modulus 1 and every v != v_* is damped by
+       (B_0^{sh} = O(s)), the perturbed-minimizer term v = v_* has modulus 1 (since
+       Q_{Y_k}(v_* - t_k) = d_a(Y_k; t_k)) and every v != v_* is damped by
        exp(-pi B_0^{sh} ||L_{W,hat}(v - v_*)||^2), giving |h_sh(x_m + i beta)| >= 0.95 for all
        s, t', v_*, and both signs of zeta_k. Applying Appendix C.2(2)'s Mobius-Polya pullback
        with failure budget 0.0024 gives Q_pt^{sh}(j) <= Q_pt(j) (total Cartan budget 0.0048).
@@ -2079,7 +2260,8 @@ D.3 Proof of Theorem 4.3 (Shifted O~(2^s)-Space Solver, Precision Decoupling & S
      Once Stage 1 locks branches using P_sign = O(J_seed^2 (Q_circ + s log s)) = poly(s, L, log B) bits, Stage 2
      runs a single scalar pass (K = 1, d = 1) at P_hi = B + O(J(s + Q_pt)):
      even M = O(B + s log s) >= 2 nodes give O~(2^{2s} poly(L) B^2), with levels
-     J_seed < j < J_hi seeded from unique minimizers (|g - s| <= 1/8). On tie-free inputs
+     J_seed < j < J_hi seeded from the leading shortest-vector term s_{j,a} (antipodal pair of
+     modulus 2 for a != 0 unshifted; unique minimizer of modulus 1 otherwise; |g - s| <= 1/8). On tie-free inputs
      whose direct unperturbed continuation tube and Circle-FFT paths obey |g_a(h)| >= m_0
      (log(1/m_0) = poly(s, L, log B)), bypassing Chebyshev interpolation gives O~(2^{2s} poly(L) B).
   3. Optional Space-Bounded Shared-Arc Scalar Sign-Locking (Monte Carlo Mode, d = 1 RAM):
@@ -2128,8 +2310,8 @@ D.3 Proof of Theorem 4.3 (Shifted O~(2^s)-Space Solver, Precision Decoupling & S
        <= Q_0 ln 2 gives -ln |B_{4.0}(h)| <= N_bc ln(3 pi / (4 delta_ang)) + Q_0 ln 2 =
        O(Q_0 (s + log(J M K Q_0))) deterministically on the angular good event, bounding
        P_arc = O(J Q_0 (s + log(J M K Q_0))). Storing P_arc-bit hints for both tables
-       (O(2^s J P_arc) bits, d = 1) compresses Stage-1 polynomial RAM by 2,012x-2,727x
-       (at B = 64: 4.71 PiB -> 1,811.46 GiB at k2 s_sub=11; 0.97 PiB -> 375.75 GiB at k3 s_sub=12,
+       (O(2^s J P_arc) bits, d = 1) compresses Stage-1 polynomial RAM by 2,014x-2,730x
+       (at B = 64: 4.73 PiB -> 1,817.04 GiB at k2 s_sub=11; 0.98 PiB -> 376.90 GiB at k3 s_sub=12,
        using the unshifted J and 18%-Markov Q_c baseline) at T_mesh = O(2^s J M K Q_0^3) steps per
        (k, m), O~(2^{3s} J^2 M^2 K^2 Q_0^3) arithmetic ops, and O~(2^{3s} J^3 M^2 K^2 Q_0^4) =
        O~(2^{3s} poly(L, B)) total Monte Carlo bit-ops. QED.
@@ -2326,7 +2508,8 @@ E.5 Proof of Theorem 6.2 (Non-Uniform Adleman (A_X*, A_Y*, a_u*, a_w*), Finite R
      the 2^{-p_snap} grid (clamping X_{snap,ij} in [-1, 1]). Setting
          p_snap := Theta(s^2 L + B + Q_pt + log(1 / Delta_floor) + log(1 / lam_min(Y)))
                  = O(s^3 log s + B + s^2 L)
-     (where pre-snap LLL gives log2(1/lam_min(Y)) = O(s)) guarantees:
+     (where pre-snap LLL gives log2(1/lam_min(Y)) = O(s)) guarantees for every input Omega in F_s
+     (where lam_1^2(Y) >= sqrt(3)/2):
      (i)  ||Y_snap - Y||_2 <= s 2^{-p_snap} <= (1/64) lam_min(Y), so v^t Y_snap v >=
           (63/64)(sqrt(3)/2) = 0.8525 > 0.85 for all nonzero v in Z^s, placing Omega_snap in
           F_s^{rel};
@@ -2365,39 +2548,44 @@ E.5 Proof of Theorem 6.2 (Non-Uniform Adleman (A_X*, A_Y*, a_u*, a_w*), Finite R
      yielding a uniform deterministic O~(2^{3s} poly(s, L, B, P)) solver. QED.
 
 E.6 Proof of Obstruction 6.3 (Universal Single-Matrix Kill & Reflection-Subspace Annihilation)
-  1. Universal Single-Matrix Kill (Delta_Y = Delta_u = Delta_w = 0, Including W_unit):
-     Given any fixed symmetric A_X and node zeta_0 != 0, set Y_adv := I_s (L_W = mu I_s,
+  1. Universal Single-Matrix Kill (Unshifted z = 0, Delta_Y = Delta_u = Delta_w = 0, Including W_unit):
+     Given any fixed symmetric A_X and node zeta_0 != 0, set z = 0 and Y_adv := I_s (L_W = mu I_s,
      mu^2 = sqrt(3)/2 < 1), sgn = +1 if zeta_0 (L_W^t A_X L_W)_{01} >= 0 else -1, and
          X_adv := (sgn / 2) (e_0 e_1^t + e_1 e_0^t) - zeta_0 (L_W^t A_X L_W).
      Whenever |zeta_0 (L_W^t A_X L_W)_{ij}| <= 1/2, X_adv in [-1/2, 1/2]^{s x s}_sym
      (Omega_adv in F_s) and 2 (X_adv + zeta_0 L_W^t A_X L_W) = sgn (e_0 e_1^t + e_1 e_0^t).
-     By Appendix B.2(2)'s sign-flip pairing, all 2^{s-2} cosets with a_0 = a_1 = 1 vanish
-     identically at j = 1 for all tau > 0 (Lean lines 1209-1213 under |A_{ij}|, |zeta| <= 1/4).
-  2. Codimension-(s-1) Reflection-Subspace Annihilation: Any perturbation subspace V with
-     A_{qj} = 0 for all j != q (including all diagonal matrices) preserves v^t Y v and v^t A v
-     under v_q -> -v_q while negating exp(2 pi i v_q v_r) on 2 Omega_2 for a_q = a_r = 1,
-     annihilating theta_a identically across all zeta and tau > 0. QED.
+     By Appendix B.2(2)'s sign-flip pairing (which relies on z = 0 so no linear phase breaks
+     v_0 -> -v_0), all 2^{s-2} cosets with a_0 = a_1 = 1 vanish identically at j = 1 for all
+     tau > 0 (Lean lines 1209-1213 under |A_{ij}|, |zeta| <= 1/4).
+  2. Codimension-(s-1) Reflection-Subspace Annihilation: Fix any unshifted (z = 0) base
+     instance Omega = X + i Y with Y_{qj} = 0 for all j != q, X_{qr} = 1/2 for some r != q,
+     and X_{qj} = 0 for all j notin {q, r} (for instance Omega = Omega_2 with (q, r) = (0, 1)).
+     Any perturbation subspace V with A_{qj} = 0 for all j != q (including all diagonal
+     matrices) preserves v^t Y v and v^t A v under v_q -> -v_q while negating exp(2 pi i v_q v_r)
+     on 2 Omega for a_q = a_r = 1, annihilating theta_a identically across all zeta and tau > 0. QED.
 
 --------------------------------------------------------------------------------
 APPENDIX F — EXACT LEAN 4 FORMALIZATION SCOPE & MODULE MAPPING
 --------------------------------------------------------------------------------
-The standalone Lean 4 (4.30.0-rc2) package (`lean/ThetaSolver/`, 14 modules) builds via
+The standalone Lean 4 (4.36.0) package (`lean/ThetaSolver/`, 15 modules) builds via
 `lake build ThetaSolver` with zero `sorry`, zero `admit`, zero `native_decide`, and standard
 axioms only (`propext`, `Classical.choice`, `Quot.sound`). Exact comment-stripped inventory:
-179 public `theorem`/`lemma` (162 theorems + 17 lemmas), 9 public `def`/`structure` (5
-computable + 4 `noncomputable`), and 9 `private lemma` (188 public / 197 total declarations).
+190 public `theorem`/`lemma` (170 theorems + 20 lemmas), 31 public `def`/`structure` (27
+computable + 4 `noncomputable`), 11 `private lemma`, and 8 `private def` witness records
+(221 public / 240 total declarations).
 
 Scope: Lean 4 formalizes pure algebraic identities, quadratic-form and matrix-block
-factorizations, Voronoi/Babai/Abel/LLL inequalities, combinatorial bijections, and elementary
-transcendental anchor inequalities. It does not define Riemann theta functions, Siegel spaces
-H_s / F_s, GOE probability spaces, holomorphic function theory (Cauchy, Jensen, Blaschke,
-Polya, Schwarz), FFTs, or executable solver algorithms; several modules include algebraic
-wrapper lemmas deducing closed-form bounds from analytic hypotheses. All complete analytic
-proofs appear in Appendices B-E.
+factorizations, Voronoi/Babai/Abel/LLL inequalities, combinatorial bijections, exact
+rational proof-carrying certificate checkers (`CertChecker`), and elementary transcendental
+anchor inequalities. It does not define Riemann theta functions, Siegel spaces H_s / F_s,
+GOE probability spaces, holomorphic function theory (Cauchy, Jensen, Blaschke, Polya,
+Schwarz), FFTs, or executable floating-point/ball-arithmetic solver algorithms; several
+modules include algebraic wrapper lemmas deducing closed-form bounds from analytic
+hypotheses. All complete analytic proofs appear in Appendices B-E.
 
   Module (`ThetaSolver.*`)               | Pub Thms | Defs | Mechanized Algebraic / Geometric / Combinatorial Scope
   ----------------------------------+----------+------+--------------------------------------------------------------------
-  UnconditionalFourR                |    34    |  8*  | Parity-phase constancy, Kannan slices, EmbeddedLattice tie bijection
+  UnconditionalFourR                |    34    |  9*  | Parity-phase constancy, Kannan slices, EmbeddedLattice tie bijection
   SymplecticFwhtObstructions        |     2    |  0   | Symplectic isoduality M^t J M=J, G(J^t G J)=I, FWHT radius (p_0=tau_0 B)
   SubquadraticThetaDoubling         |    11    |  0   | XOR rect bijection, Fredman gating, +Gauss coercivity, Omega_m pairing
   CauchyComplexThetaDoubling        |    13    |  1*  | Mod-4/mod-2r packing, (r e^{i pi/24})^24 id, HKZ R^{-t}e_1, pole amp
@@ -2411,8 +2599,9 @@ proofs appear in Appendices B-E.
   ExactFwhtAndDenseMaxCut           |     4    |  0   | FWHT crossover, Minkowski-signed Gershgorin & Ising gap recovery
   ThetaSolverDerandomization        |    16    |  0   | LLL backsub/lam_min, base-Q Kronecker Delta_Y, Adleman, single-mat kill (|A|,|zeta|<=1/4)
   SingleCircleStreamingSignLock     |     6    |  0   | Finite-DFT mean-modulus & aliasing tail, closed-disk (N-1)D_bar+T_alias, top-down O(NJ) lock
-  (*UnconditionalFourR has 7 defs + 1 structure; CauchyComplexThetaDoubling has 1 noncomputable
-   def. CartanDerandomizedThetaSolver's unshifted VR lemma quantifies over {v_*+z, v'-z}, while
+  CertChecker                       |    11    | 21*  | Tier 3A kernel checker: unimodularity, LDL^t SPD, Voronoi min/gap, disk-chain lock, live F_2 cert
+  (*UnconditionalFourR has 8 defs + 1 structure; CauchyComplexThetaDoubling has 1 noncomputable
+   def; CertChecker has 20 computable defs + 1 structure `DiskStep` plus 8 private witness defs. CartanDerandomizedThetaSolver's unshifted VR lemma quantifies over {v_*+z, v'-z}, while
    ShiftedDecoupledThetaAndHardness quantifies over all z in L; MultidimGoeAnticoncentration and
    SharedArcAndUnifiedSolver include algebraic wrappers; ShiftedDecoupledThetaAndHardness
    formalizes the abstract Kannan zero-slice VR bijection (instantiated in App. D.2) and the
@@ -2490,4 +2679,8 @@ REFERENCES
      graph problems," Theor. Comput. Sci. 1(3), 237-267, 1976; R. Impagliazzo,
      R. Paturi, and F. Zane, "Which problems have strongly exponential
      complexity?" J. Comput. Syst. Sci. 63(4), 512-530, 2001.
+[30] F. Johansson, "Arb: efficient arbitrary-precision midpoint-radius interval
+     arithmetic," IEEE Trans. Comput. 66(8), 1281-1292, 2017.
+[31] The FLINT team, "FLINT: Fast Library for Number Theory," Version 3.6.0,
+     2026, https://flintlib.org.
 ================================================================================

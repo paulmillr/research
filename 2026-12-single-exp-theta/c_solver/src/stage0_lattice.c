@@ -1353,10 +1353,64 @@ static int build_certified_w_unit(theta_stage0_t *st, slong p_W_req)
     return st->w_unit_certified ? 0 : -3;
 }
 
+/* Certify exact symmetry and strict positive definiteness of rational s x s matrix Y
+ * via outward-rounded Arb Cholesky (escalating precision for extreme condition numbers). */
+static int certify_fmpq_mat_symm_spd(const fmpq_mat_t Y)
+{
+    const slong s = fmpq_mat_nrows(Y);
+    if (s < 1 || fmpq_mat_ncols(Y) != s)
+        return 0;
+
+    slong max_bits = 16;
+    for (slong i = 0; i < s; i++) {
+        if (fmpq_sgn(fmpq_mat_entry(Y, i, i)) <= 0)
+            return 0;
+        for (slong j = i; j < s; j++) {
+            if (j > i && !fmpq_equal(fmpq_mat_entry(Y, i, j), fmpq_mat_entry(Y, j, i)))
+                return 0;
+            slong b = (slong)fmpz_bits(fmpq_numref(fmpq_mat_entry(Y, i, j))) +
+                      (slong)fmpz_bits(fmpq_denref(fmpq_mat_entry(Y, i, j)));
+            if (b > max_bits) max_bits = b;
+        }
+    }
+
+    arb_mat_t Ya, La;
+    arb_mat_init(Ya, s, s);
+    arb_mat_init(La, s, s);
+    int ok = 0;
+    slong wp = max_bits * 2 + 128;
+    const slong max_wp = max_bits * 8 + 4096;
+    while (wp <= max_wp) {
+        for (slong i = 0; i < s; i++)
+            for (slong j = 0; j < s; j++)
+                arb_set_fmpq(arb_mat_entry(Ya, i, j), fmpq_mat_entry(Y, i, j), wp);
+        if (arb_mat_cho(La, Ya, wp)) {
+            ok = 1;
+            break;
+        }
+        wp *= 2;
+    }
+    arb_mat_clear(Ya);
+    arb_mat_clear(La);
+    return ok;
+}
+
 int theta_stage0_prepare(theta_stage0_t *st, const theta_input_t *in, slong p_W)
 {
+    if (in == NULL || in->s < 1 || in->B < 1)
+        return -1;
     const slong s = in->s;
     st->has_shift = in->has_shift ? 1 : 0;
+
+    /* Defensive entry certification: exact symmetry of X, exact symmetry + SPD of Y */
+    for (slong i = 0; i < s; i++) {
+        for (slong j = i + 1; j < s; j++) {
+            if (!fmpq_equal(fmpq_mat_entry(in->X, i, j), fmpq_mat_entry(in->X, j, i)))
+                return -1;
+        }
+    }
+    if (!certify_fmpq_mat_symm_spd(in->Y))
+        return -1;
 
     /* Step 1: Exact rational LLL on Y */
     fmpz_mat_t G_orig, G_red;
@@ -1852,4 +1906,167 @@ int theta_verify_kannan_bijection(const fmpq_mat_t Y, const fmpq *t)
     fmpz_clear(m2_ceil); fmpz_clear(M_K); fmpz_clear(M_K_sq);
     theta_node_voronoi_clear(&nv);
     return ok ? 0 : -100;
+}
+
+/* Independent exact Voronoi-cell minimality and gap certificate verification */
+int theta_verify_node_voronoi_cert(
+    const theta_node_voronoi_t *nv,
+    const fmpq_mat_t Y_k,
+    const fmpq *t_k)
+{
+    if (nv == NULL || nv->s < 1 || !certify_fmpq_mat_symm_spd(Y_k))
+        return -1;
+    const slong s = nv->s;
+    const slong n_cosets = nv->n_cosets;
+    const int is_shifted = (t_k != NULL);
+
+    if (n_cosets != (WORD(1) << s) || fmpq_mat_nrows(Y_k) != s || nv->n_vr < 2 * s)
+        return -2;
+
+    fmpq *vr_norm = _fmpq_vec_init(nv->n_vr);
+    fmpq *u_q = _fmpq_vec_init(s);
+    fmpq *v_q = _fmpq_vec_init(s);
+    fmpq *Yu  = _fmpq_vec_init(s);
+    fmpq_t q_tmp, q_val, ip2, diff_q, min_gap_0, min_gap_z, dmax_0, dmax_z;
+    fmpq_init(q_tmp); fmpq_init(q_val); fmpq_init(ip2); fmpq_init(diff_q);
+    fmpq_init(min_gap_0); fmpq_init(min_gap_z);
+    fmpq_init(dmax_0); fmpq_init(dmax_z);
+    fmpq_zero(dmax_0); fmpq_zero(dmax_z);
+
+    int ok = 1;
+
+    /* 1. Precompute exact u^T Y_k u for all u in VR(Y_k) (must be nonzero integer vectors) */
+    for (slong r = 0; r < nv->n_vr && ok; r++) {
+        int nonzero = 0;
+        for (slong i = 0; i < s; i++) {
+            const fmpz *ui = fmpz_mat_entry(nv->vr, r, i);
+            if (!fmpz_is_zero(ui)) nonzero = 1;
+            fmpq_set_fmpz(u_q + i, ui);
+        }
+        if (!nonzero) { ok = 0; break; }
+        quad_form_fmpq_vec(vr_norm + r, Y_k, u_q, s, q_tmp);
+        if (fmpq_sgn(vr_norm + r) <= 0) { ok = 0; break; }
+    }
+
+    /* 2. Verify every coset minimizer's exact parity, quadratic value, Voronoi inequality, and VR gap */
+    for (slong a = 0; a < n_cosets && ok; a++) {
+        /* Unshifted v = v0_0_doubled[a] / 2 */
+        for (slong i = 0; i < s; i++) {
+            const fmpz *vi = fmpz_mat_entry(nv->v0_0_doubled, a, i);
+            if ((fmpz_is_odd(vi) ? 1 : 0) != ((a >> i) & 1)) { ok = 0; break; }
+            fmpq_set_fmpz(v_q + i, vi);
+            fmpq_div_2exp(v_q + i, v_q + i, 1);
+        }
+        if (!ok) break;
+        quad_form_fmpq_vec(q_val, Y_k, v_q, s, q_tmp);
+        if (!fmpq_equal(q_val, nv->d0 + a)) { ok = 0; break; }
+        if (fmpq_cmp(q_val, dmax_0) > 0) fmpq_set(dmax_0, q_val);
+
+        /* Compute Y_k * v_q */
+        for (slong i = 0; i < s; i++) {
+            fmpq_zero(Yu + i);
+            for (slong j = 0; j < s; j++) {
+                fmpq_mul(q_tmp, fmpq_mat_entry(Y_k, i, j), v_q + j);
+                fmpq_add(Yu + i, Yu + i, q_tmp);
+            }
+        }
+
+        int have_gap = 0;
+        fmpq_t best_g;
+        fmpq_init(best_g);
+        for (slong r = 0; r < nv->n_vr && ok; r++) {
+            /* Check if v + u == -v (exact antipodal twin for a != 0): v0_doubled + 2*u == -v0_doubled
+             * i.e., v0_doubled + u == 0 */
+            int is_antipodal = (a != 0);
+            for (slong i = 0; i < s && is_antipodal; i++) {
+                fmpz_t sum_z;
+                fmpz_init(sum_z);
+                fmpz_add(sum_z, fmpz_mat_entry(nv->v0_0_doubled, a, i), fmpz_mat_entry(nv->vr, r, i));
+                if (!fmpz_is_zero(sum_z)) is_antipodal = 0;
+                fmpz_clear(sum_z);
+            }
+            /* excess(v + u) = u^T Y u + 2 v^T Y u */
+            fmpq_zero(ip2);
+            for (slong i = 0; i < s; i++) {
+                fmpq_mul_fmpz(q_tmp, Yu + i, fmpz_mat_entry(nv->vr, r, i));
+                fmpq_add(ip2, ip2, q_tmp);
+            }
+            fmpq_mul_2exp(ip2, ip2, 1);
+            fmpq_add(diff_q, vr_norm + r, ip2);
+            /* Voronoi minimality: excess >= 0 for ALL u in VR(Y_k) */
+            if (fmpq_sgn(diff_q) < 0) { ok = 0; break; }
+            if (!is_antipodal) {
+                if (!have_gap || fmpq_cmp(diff_q, best_g) < 0) {
+                    fmpq_set(best_g, diff_q);
+                    have_gap = 1;
+                }
+            }
+        }
+        if (ok && (!have_gap || !fmpq_equal(best_g, nv->gap_0_per_coset + a)))
+            ok = 0;
+        if (ok && (a == 0 || fmpq_cmp(best_g, min_gap_0) < 0))
+            fmpq_set(min_gap_0, best_g);
+        fmpq_clear(best_g);
+
+        /* Shifted v = v0_z_doubled[a] / 2 - t_k */
+        if (ok && is_shifted) {
+            for (slong i = 0; i < s; i++) {
+                const fmpz *vi = fmpz_mat_entry(nv->v0_z_doubled, a, i);
+                if ((fmpz_is_odd(vi) ? 1 : 0) != ((a >> i) & 1)) { ok = 0; break; }
+                fmpq_set_fmpz(v_q + i, vi);
+                fmpq_div_2exp(v_q + i, v_q + i, 1);
+                fmpq_sub(v_q + i, v_q + i, t_k + i);
+            }
+            if (!ok) break;
+            quad_form_fmpq_vec(q_val, Y_k, v_q, s, q_tmp);
+            if (!fmpq_equal(q_val, nv->dz + a)) { ok = 0; break; }
+            if (fmpq_cmp(q_val, dmax_z) > 0) fmpq_set(dmax_z, q_val);
+
+            for (slong i = 0; i < s; i++) {
+                fmpq_zero(Yu + i);
+                for (slong j = 0; j < s; j++) {
+                    fmpq_mul(q_tmp, fmpq_mat_entry(Y_k, i, j), v_q + j);
+                    fmpq_add(Yu + i, Yu + i, q_tmp);
+                }
+            }
+
+            have_gap = 0;
+            fmpq_init(best_g);
+            for (slong r = 0; r < nv->n_vr && ok; r++) {
+                fmpq_zero(ip2);
+                for (slong i = 0; i < s; i++) {
+                    fmpq_mul_fmpz(q_tmp, Yu + i, fmpz_mat_entry(nv->vr, r, i));
+                    fmpq_add(ip2, ip2, q_tmp);
+                }
+                fmpq_mul_2exp(ip2, ip2, 1);
+                fmpq_add(diff_q, vr_norm + r, ip2);
+                if (fmpq_sgn(diff_q) < 0) { ok = 0; break; }
+                if (!have_gap || fmpq_cmp(diff_q, best_g) < 0) {
+                    fmpq_set(best_g, diff_q);
+                    have_gap = 1;
+                }
+            }
+            if (ok && (!have_gap || !fmpq_equal(best_g, nv->gap_z_per_coset + a)))
+                ok = 0;
+            if (ok && (a == 0 || fmpq_cmp(best_g, min_gap_z) < 0))
+                fmpq_set(min_gap_z, best_g);
+            fmpq_clear(best_g);
+        }
+    }
+
+    if (ok) {
+        if (!fmpq_equal(min_gap_0, nv->gap_0) || !fmpq_equal(dmax_0, nv->d_max_0))
+            ok = 0;
+        if (is_shifted && (!fmpq_equal(min_gap_z, nv->gap_z) || !fmpq_equal(dmax_z, nv->d_max_z)))
+            ok = 0;
+    }
+
+    fmpq_clear(q_tmp); fmpq_clear(q_val); fmpq_clear(ip2); fmpq_clear(diff_q);
+    fmpq_clear(min_gap_0); fmpq_clear(min_gap_z);
+    fmpq_clear(dmax_0); fmpq_clear(dmax_z);
+    _fmpq_vec_clear(vr_norm, nv->n_vr);
+    _fmpq_vec_clear(u_q, s);
+    _fmpq_vec_clear(v_q, s);
+    _fmpq_vec_clear(Yu, s);
+    return ok ? 0 : -3;
 }

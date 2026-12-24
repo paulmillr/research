@@ -8,11 +8,26 @@
 #include <time.h>
 #include <flint/arf.h>
 #include <flint/fmpq_vec.h>
+#include <flint/fmpz_vec.h>
 #include <flint/mag.h>
 
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+
+/* Internal Stage-2 cached-k=0 exponential handoff (defined in src/stage2_interp.c) */
+extern int theta_stage2_scalar_pass_cached(
+    acb_ptr g0_out, acb_ptr gz_out,
+    fmpz *e_k0_out, arb_ptr m_k0_out, int *k0_cached_out,
+    const fmpq_mat_t X_k, const fmpq_mat_t Y_k, const fmpq *u_k,
+    const theta_node_voronoi_t *nv, acb_srcptr hints_0, acb_srcptr hints_z,
+    slong J_seed, slong J_hi, slong P_hi, slong L_bits, slong B_bits,
+    theta_doubling_stats_t *stats);
+extern int theta_stage2_finalize_output_cached(
+    theta_output_t *out, acb_srcptr g_red_zprime,
+    const theta_stage0_t *st, const theta_input_t *in, const arb_t cheb_err_ub,
+    const fmpz *e_k0_cached, arb_srcptr m_k0_cached,
+    slong P_hi, slong B_target);
 
 static double now_ms(void)
 {
@@ -124,8 +139,27 @@ static int run_node_stage1_adaptive(
     slong J_seed_est = (slong)j_seed_est_d;
     if (J_seed_est < 1) J_seed_est = 1;
 
-    slong P_sign = (s1_kind != 0) ? (72 + 4 * J_seed_est + 2 * s) : (80 + (s + 9) * J_seed_est);
-    if (P_sign < 104) P_sign = 104;
+    /* Streaming-PC (s1_kind == 2) does not compound errors across homotopy steps,
+     * so starting at single-limb 64-bit Arb on normal d_max (and scaling with
+     * log2(d_max) + 2*J_seed on extreme-scale matrices like 1e40*I_3 so w_m*d_a
+     * retains sharp phase) gives full pure-Arb certification at peak speed. */
+    slong dmax_bits = 0;
+    if (!fmpq_is_zero(nv->d_max_0)) {
+        slong b = (slong)fmpz_bits(fmpq_numref(nv->d_max_0)) - (slong)fmpz_bits(fmpq_denref(nv->d_max_0)) + 2;
+        if (b > dmax_bits) dmax_bits = b;
+    }
+    if (is_shifted && !fmpq_is_zero(nv->d_max_z)) {
+        slong b = (slong)fmpz_bits(fmpq_numref(nv->d_max_z)) - (slong)fmpz_bits(fmpq_denref(nv->d_max_z)) + 2;
+        if (b > dmax_bits) dmax_bits = b;
+    }
+    slong P_sign;
+    if (s1_kind == 2) {
+        P_sign = (dmax_bits <= 8 && J_seed_est <= 16) ? 64 : (dmax_bits + 2 * J_seed_est + 64);
+        if (P_sign < 64) P_sign = 64;
+    } else {
+        P_sign = (s1_kind != 0) ? (72 + 4 * J_seed_est + 2 * s) : (80 + (s + 9) * J_seed_est);
+        if (P_sign < 104) P_sign = 104;
+    }
 
     for (int esc = 0; esc < max_esc; esc++) {
         slong J_seed = 0, J_init = 0, d_ord = 0, N_fft = 0;
@@ -270,17 +304,23 @@ static int try_direct_tiefree(
     slong P_hi = B + 4 * J_hi + 2 * s + 64;
     acb_ptr g0_res = _acb_vec_init(n_cosets);
     acb_ptr gz_res = is_shifted ? _acb_vec_init(n_cosets) : NULL;
+    fmpz *e_k0 = _fmpz_vec_init(n_cosets);
+    arb_ptr m_k0 = _arb_vec_init(n_cosets);
     int ok = 0;
 
     for (int esc = 0; esc < 4; esc++) {
-        if (theta_stage2_scalar_pass(
-                g0_res, gz_res,
+        int k0_cached = 0;
+        if (theta_stage2_scalar_pass_cached(
+                g0_res, gz_res, e_k0, m_k0, &k0_cached,
                 st->X_red, st->Y_red, is_shifted ? st->u_prime : NULL,
                 &nv, hints_0, hints_z,
                 J_seed, J_hi, P_hi, L_bits, B, &dbl_stats) == 0) {
-            if (theta_stage2_finalize_output(
+            if (theta_stage2_finalize_output_cached(
                     out, is_shifted ? gz_res : g0_res,
-                    st, in, NULL, P_hi, B) == 0) {
+                    st, in, NULL,
+                    k0_cached ? e_k0 : NULL,
+                    k0_cached ? m_k0 : NULL,
+                    P_hi, B) == 0) {
                 ok = 1;
                 break;
             }
@@ -289,6 +329,8 @@ static int try_direct_tiefree(
     }
     double t2_ms = now_ms() - t2_start;
 
+    _fmpz_vec_clear(e_k0, n_cosets);
+    _arb_vec_clear(m_k0, n_cosets);
     _acb_vec_clear(g0_res, n_cosets);
     if (gz_res) _acb_vec_clear(gz_res, n_cosets);
     _acb_vec_clear(hints_0, (J_seed + 1) * n_cosets);

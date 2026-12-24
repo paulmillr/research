@@ -215,6 +215,17 @@ int theta_mv13_solve_voronoi_and_mins(
  */
 int theta_verify_kannan_bijection(const fmpq_mat_t Y, const fmpq *t);
 
+/* Independent exact Stage-0 / node Voronoi certificate check:
+ * verifies Y_k is symmetric & SPD, every coset minimizer v0_0/v0_z has exact parity,
+ * exact rational quadratic value d0/dz, satisfies Voronoi minimality against VR(Y_k),
+ * and matches exact VR-certified gaps gap_0/gap_z and per-coset gaps.
+ * Returns 0 iff every check passes.
+ */
+int theta_verify_node_voronoi_cert(
+    const theta_node_voronoi_t *nv,
+    const fmpq_mat_t Y_k,
+    const fmpq *t_k);
+
 /* Deterministic ChaCha20 CSPRNG for reproducible dyadic GOE/Gaussian draws */
 typedef struct {
     uint32_t state[16];
@@ -554,7 +565,18 @@ void theta_output_clear(theta_output_t *out);
 void theta_params_init(theta_params_t *pm);
 void theta_params_clear(theta_params_t *pm);
 
-/* Compute universal mod-2r shell envelope log2(E(s, scale_lam1_sq)) (Thm 2.2 / App B.4) */
+/* Compute certified pure-Arb upper bound on the universal mod-2r shell packing
+ * majorant E(s, c) = sum_{r>=1} (2*r)^s * exp(-pi * c * (r - 1)^2) (Thm 2.2 / App B.4)
+ * using an Arb-certified adaptive geometric tail (zero IEEE-754 double trust).
+ * Fails closed to +inf if scale_lam1_sq is not strictly positive. */
+void theta_shell_E_ub_arb(
+    arb_t E_ub_out,
+    slong s,
+    const arb_t scale_lam1_sq,
+    slong prec);
+
+/* Compute universal mod-2r shell envelope log2(E(s, scale_lam1_sq)) (Thm 2.2 / App B.4).
+ * Thin outward-rounded wrapper around pure-Arb theta_shell_E_ub_arb. */
 double theta_shell_log2_E(slong s, double scale_lam1_sq);
 
 /* Build Step-0 Chebyshev schedule, exact dyadic nodes zeta_k, and P_hi-bit
@@ -567,8 +589,21 @@ int theta_params_build(
     slong B_draw,
     slong P_hi);
 
+/* Compute pure-Arb certified top-scale tail error bound (Thm 2.2) at level J with gap Delta_min
+ * and lam_1^2 on strict positive lower bound tau_scale_lb, summing outer shells r >= 2 until
+ * the monotone shell ratio ((r+1)/r)^s * exp(-pi*2^J*tau_lb*lam_1^2*(2r-1)) < 1/2 is certified
+ * in Arb and adding the exact geometric remainder (zero hardcoded shell cutoff or double trust). */
+void theta_top_tail_bound_arb(
+    arb_t err_out,
+    slong s,
+    slong J,
+    const arb_t tau_scale_lb,
+    const fmpq_t delta_min,
+    const fmpq_t lam1_sq,
+    slong prec);
+
 /* Compute certified top-scale tail error bound (Thm 2.2) at level J with gap Delta_min
- * and lam_1^2 on scale factor tau_scale >= 1. */
+ * and lam_1^2 on scale factor tau_scale >= 1 (thin wrapper over theta_top_tail_bound_arb). */
 void theta_top_tail_bound(
     arb_t err_out,
     slong s,
@@ -720,6 +755,70 @@ int theta_flint_eval_all_chars(
  * to certified Euclidean radius < 2^{-B} (1-to-1 parity with FLINT acb_theta_all). */
 int theta_solve_all_chars(
     theta_all_output_t *out,
+    const theta_input_t *in,
+    const theta_opts_t *opts);
+
+/* ============================================================================
+ * Tier 2: Proof-Carrying Certificate Trace & Independent Verification Export
+ * ============================================================================ */
+
+typedef struct {
+    fmpq_t t_cur_re;
+    fmpq_t t_cur_im;
+    fmpq_t t_nxt_re;
+    fmpq_t t_nxt_im;
+    fmpq_t rho;
+    fmpq_t delta;
+    slong N_use;
+    slong j_top;
+    slong J_act_top;
+    double max_ratio;
+} theta_cert_step_t;
+
+typedef struct {
+    slong J_seed;
+    slong J_init;
+    slong P_pc;
+    fmpq_t tau_start_re;
+    fmpq_t tau_start_im;
+    fmpq_t tau_end_re;
+    fmpq_t tau_end_im;
+    slong n_steps;
+    slong cap_steps;
+    theta_cert_step_t *steps;
+} theta_cert_s1_trace_t;
+
+void theta_cert_s1_trace_init(theta_cert_s1_trace_t *tr);
+void theta_cert_s1_trace_reset(theta_cert_s1_trace_t *tr);
+void theta_cert_s1_trace_clear(theta_cert_s1_trace_t *tr);
+
+/* Stage-1 Streaming Poisson-Cauchy with optional exact rational disk-chain trace capture. */
+int theta_stage1_stream_pc_sign_lock_trace(
+    acb_ptr hints_0_out,
+    acb_ptr hints_z_out,
+    const fmpq_mat_t X_k,
+    const fmpq_mat_t Y_k,
+    const fmpq *u_k,
+    const theta_node_voronoi_t *nv,
+    slong J_seed,
+    slong J_init,
+    slong P_pc,
+    slong L_bits,
+    slong B_bits,
+    uint64_t detour_seed,
+    theta_stage1_cert_t *cert,
+    theta_cert_s1_trace_t *trace_out,
+    theta_doubling_stats_t *stats);
+
+/* Solve and emit a complete, self-contained proof-carrying JSON certificate
+ * (exact Stage-0 algebra & Voronoi minimality, exact rational Stage-1 Streaming
+ * Poisson-Cauchy disk chain, Stage-2 locked hints & Chebyshev schedule, and
+ * certified output balls) independently verifiable by verify_cert.py.
+ * Returns 0 on certified success and sets *cert_json_out (free with theta_ffi_free_str).
+ */
+int theta_solve_emit_cert_json(
+    theta_output_t *out,
+    char **cert_json_out,
     const theta_input_t *in,
     const theta_opts_t *opts);
 

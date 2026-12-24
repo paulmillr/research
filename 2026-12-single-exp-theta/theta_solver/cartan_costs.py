@@ -117,7 +117,7 @@ def find_B0_tight(s: int, lam1_sq: float, S_scale: float, da_over_lam1: float, a
 
 def find_B0_zero_coset(s: int, lam1_sq: float, S_scale: float, target: float = 0.05) -> float:
     """Exact Blichfeldt anchor height for the zero coset a = 0 under Y-metric."""
-    key = (s, round(lam1_sq, 5), round(min(S_scale, 1e6), 4))
+    key = (s, round(lam1_sq, 5), round(min(S_scale, 1e6), 4), round(target, 12))
     cached = _B0Z_TIGHT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -137,7 +137,7 @@ def find_B0_zero_coset(s: int, lam1_sq: float, S_scale: float, target: float = 0
 
 def exact_tight_level_Qpt(s: int, j: int, M: int, K: float, J: int, K_Y: float, lam1_sq: float, tau_min: float = 1.0) -> float:
     """Thm 3.2(1) + Thm 3.2(2) hyperbolic subinterval Mobius-Polya-Cartan bound Q_pt(j)."""
-    qkey = (s, j, M, int(K), J, round(K_Y, 4), round(lam1_sq, 5), round(tau_min, 5))
+    qkey = (s, j, M, round(float(K), 6), J, round(K_Y, 4), round(lam1_sq, 5), round(tau_min, 5))
     qval_c = _QPT_TIGHT_CACHE.get(qkey)
     if qval_c is not None:
         return qval_c

@@ -507,8 +507,12 @@ def greedy_successive_minima_from_vr_d(Y, vr):
     return chosen, lam_sq, e_basis
 
 
-def build_scale_flattened_metric_d(Y, vr):
-    """Construct Thm 3.1 unit-capped scale-flattened metric W_unit = L_W^T L_W with c_i = mu / lam_i(Y)."""
+def build_scale_flattened_metric_d(Y, vr, relaxed: bool = False):
+    """Construct Thm 3.1 unit-capped scale-flattened metric W_unit = L_W^T L_W with c_i = mu / lam_i(Y).
+
+    Uses mu^2 <= sqrt(3)/2 on classical F_s and mu^2 <= 0.85 on relaxed F_s^{rel} (when
+    relaxed=True or lam_1^2(Y) < sqrt(3)/2).
+    """
     s = len(Y)
     sm_vecs, lam_sq, e_basis, prec_used = _greedy_successive_minima_core_d(Y, vr)
     old_prec = getcontext().prec
@@ -518,7 +522,8 @@ def build_scale_flattened_metric_d(Y, vr):
             sys.set_int_max_str_digits(0)
         getcontext().prec = max(old_prec, prec_used)
         Q = [[sum(e_basis[i][p] * Y[p][j] for p in range(s)) for j in range(s)] for i in range(s)]
-        mu_sq_cap = Decimal(3).sqrt() / D2
+        fs_cap = Decimal(3).sqrt() / D2
+        mu_sq_cap = Decimal("0.85") if (relaxed or lam_sq[0] < fs_cap) else fs_cap
         mu_sq = min(mu_sq_cap, lam_sq[0])
         c = [(mu_sq / lam_sq[i]).sqrt() for i in range(s)]
         L_W = [[c[i] * Q[i][j] for j in range(s)] for i in range(s)]
@@ -945,7 +950,7 @@ def wunit_inner_bits(s: int, B_prec: float, kappa_mode: str, extra_calls_bits: f
     lam1_eff = (1.0 - delta_Y) * mu_sq
     log2_E_bern = _cached_shell_log2_E(s, 0.75 * mu_sq) + (math.pi * s * mu_sq) / (16.0 * math.log(2.0))
     log2_E0 = _cached_shell_log2_E(s, 0.5 * lam1_eff)
-    M = math.ceil((B_prec + log2_E_bern) / math.log2(2.0 + math.sqrt(3.0)))
+    M = math.ceil((B_prec + log2_E_bern + 5.0) / math.log2(2.0 + math.sqrt(3.0)))
     M += M % 2
 
     P_init = B_prec

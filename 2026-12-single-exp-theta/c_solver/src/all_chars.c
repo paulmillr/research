@@ -218,11 +218,12 @@ static int ac_sqrt_lock(acb_t w_out, const acb_t G, const acb_t hint, int requir
     if (acb_contains_zero(G)) return 0;
     ac_sqrt_branch_safe(w_out, G, prec);
 
+    const slong chk_prec = (prec < 128) ? prec : 128;
     arb_t dot, t1, t2;
     arb_init(dot); arb_init(t1); arb_init(t2);
-    arb_mul(t1, acb_realref(w_out), acb_realref(hint), prec);
-    arb_mul(t2, acb_imagref(w_out), acb_imagref(hint), prec);
-    arb_add(dot, t1, t2, prec);
+    arb_mul(t1, acb_realref(w_out), acb_realref(hint), chk_prec);
+    arb_mul(t2, acb_imagref(w_out), acb_imagref(hint), chk_prec);
+    arb_add(dot, t1, t2, chk_prec);
 
     int ok = 1;
     if (arb_is_negative(dot)) {
@@ -235,10 +236,10 @@ static int ac_sqrt_lock(acb_t w_out, const acb_t G, const acb_t hint, int requir
     if (ok && require_inv4) {
         arb_t aw, ah, rhs;
         arb_init(aw); arb_init(ah); arb_init(rhs);
-        acb_abs(aw, w_out, prec);
-        acb_abs(ah, hint, prec);
-        arb_mul(rhs, aw, ah, prec);
-        arb_mul_si(rhs, rhs, 3, prec);
+        acb_abs(aw, w_out, chk_prec);
+        acb_abs(ah, hint, chk_prec);
+        arb_mul(rhs, aw, ah, chk_prec);
+        arb_mul_si(rhs, rhs, 3, chk_prec);
         arb_mul_2exp_si(rhs, rhs, -2);
         if (!arb_ge(dot, rhs)) ok = 0;
         arb_clear(aw); arb_clear(ah); arb_clear(rhs);
@@ -631,11 +632,11 @@ static int ac_eval_point_all(
 
     ac_eval_leading_vec(cur_0, qX0, n_cosets, j_top, 0, P_pc);
     arb_t tail_top; arb_init(tail_top);
-    theta_top_tail_bound(tail_top, s, j_top, tau_re_lb, nv->gap_0, lam1_sq, P_pc);
+    theta_top_tail_bound_arb(tail_top, s, j_top, acb_realref(tau_pt), nv->gap_0, lam1_sq, P_pc);
     for (slong a = 0; a < n_cosets; a++) acb_add_error_arb(cur_0 + a, tail_top);
     if (is_shifted) {
         ac_eval_leading_vec(cur_z, qXz, n_cosets, j_top, 1, P_pc);
-        theta_top_tail_bound(tail_top, s, j_top, tau_re_lb, nv->gap_z, lam1_sq, P_pc);
+        theta_top_tail_bound_arb(tail_top, s, j_top, acb_realref(tau_pt), nv->gap_z, lam1_sq, P_pc);
         for (slong a = 0; a < n_cosets; a++) acb_add_error_arb(cur_z + a, tail_top);
     }
     arb_clear(tail_top);
@@ -826,18 +827,27 @@ static int ac_certify_single_circle(
 
     double delta = fmin(0.68 * t0_re, fmax(2.60 * rho, 0.45 * t0_re));
     if (rho >= 0.45 * delta || t0_re - delta <= 0.12 * t0_re) return -1;
-    double min_re_disk = t0_re - rho;
-    if (min_re_disk <= 0.12 * t0_re) return -1;
+
+    arb_t rho_a, delta_a, min_re_disk_a, min_re_an_a;
+    arb_init(rho_a); arb_init(delta_a); arb_init(min_re_disk_a); arb_init(min_re_an_a);
+    arb_set_d(rho_a, rho);
+    arb_set_d(delta_a, delta);
+    arb_sub(min_re_disk_a, acb_realref(t_0), rho_a, P_pc);
+    arb_sub(min_re_an_a, acb_realref(t_0), delta_a, P_pc);
+    if (!arb_is_positive(min_re_disk_a) || !arb_is_positive(min_re_an_a) || !arb_lt(rho_a, delta_a)) {
+        arb_clear(rho_a); arb_clear(delta_a); arb_clear(min_re_disk_a); arb_clear(min_re_an_a);
+        return -1;
+    }
 
     slong J_act_top = -1;
     arb_t tail_chk, lim_const;
     arb_init(tail_chk); arb_init(lim_const);
     arb_set_si(lim_const, 1); arb_mul_2exp_si(lim_const, lim_const, -3);
     for (slong j = J_seed; j >= 0; j--) {
-        theta_top_tail_bound(tail_chk, s, j, min_re_disk, nv->gap_0, lam1_sq, P_pc);
+        theta_top_tail_bound_arb(tail_chk, s, j, min_re_disk_a, nv->gap_0, lam1_sq, P_pc);
         int act = !arb_lt(tail_chk, lim_const);
         if (!act && is_shifted) {
-            theta_top_tail_bound(tail_chk, s, j, min_re_disk, nv->gap_z, lam1_sq, P_pc);
+            theta_top_tail_bound_arb(tail_chk, s, j, min_re_disk_a, nv->gap_z, lam1_sq, P_pc);
             act = !arb_lt(tail_chk, lim_const);
         }
         if (act) { J_act_top = j; break; }
@@ -845,6 +855,7 @@ static int ac_certify_single_circle(
     arb_clear(tail_chk); arb_clear(lim_const);
 
     if (J_act_top < 0) {
+        arb_clear(rho_a); arb_clear(delta_a); arb_clear(min_re_disk_a); arb_clear(min_re_an_a);
         if (step_ratio_out) *step_ratio_out = 0.05;
         return 0;
     }
@@ -857,6 +868,7 @@ static int ac_certify_single_circle(
                 NULL, NULL, NULL, cur_0, cur_z, tmp_G0, tmp_Gz,
                 lock_h0, lock_hz, lock_hall, t_0, t0_re,
                 qX0, qXz, lam1_sq, nv, j_top, J_act_top, J_seed, P_pc, L_bits, B_bits, stats) != 0) {
+            arb_clear(rho_a); arb_clear(delta_a); arb_clear(min_re_disk_a); arb_clear(min_re_an_a);
             return -1;
         }
         if (evals_io) (*evals_io)++;
@@ -867,14 +879,22 @@ static int ac_certify_single_circle(
     static const slong N_sched[9] = {4, 6, 8, 12, 16, 24, 32, 48, 64};
     arb_ptr M_arr = _arb_vec_init(L_act);
     arb_ptr tail_arr = _arb_vec_init(L_act);
-    arb_t t_cap; arb_init(t_cap);
+    arb_t t_cap, l1_arb, scale_an_a, E_an_a;
+    arb_init(t_cap); arb_init(l1_arb); arb_init(scale_an_a); arb_init(E_an_a);
+    arb_set_fmpq(l1_arb, lam1_sq, 128);
 
     for (slong j = 0; j < L_act; j++) {
-        double scale_an = ldexp(t0_re - delta, (int)j) * lam1_sq_d;
-        double log2_M_j = 2.0 * theta_shell_log2_E(s, scale_an);
-        arb_one(M_arr + j);
-        arb_mul_2exp_si(M_arr + j, M_arr + j, (slong)ceil(log2_M_j) + 1);
+        arb_mul(scale_an_a, min_re_an_a, l1_arb, 128);
+        arb_mul_2exp_si(scale_an_a, scale_an_a, j);
+        theta_shell_E_ub_arb(E_an_a, s, scale_an_a, 128);
+        arb_sqr(M_arr + j, E_an_a, 128);
+        arf_t ub_m; arf_init(ub_m);
+        arb_get_ubound_arf(ub_m, M_arr + j, 128);
+        arb_set_arf(M_arr + j, ub_m);
+        arf_clear(ub_m);
     }
+    arb_clear(l1_arb); arb_clear(scale_an_a); arb_clear(E_an_a);
+    arb_clear(rho_a); arb_clear(delta_a); arb_clear(min_re_disk_a); arb_clear(min_re_an_a);
 
     slong N_use = -1;
     for (int ni = 0; ni < 9; ni++) {
@@ -1309,6 +1329,31 @@ static int ac_walk_segment(
             acb_add(t_nxt, tau_start, step_vec, P_pc);
         }
 
+        /* Explicit Arb disk containment check: |t_nxt - t_cur| <= rho */
+        {
+            acb_t diff_step;
+            arb_t dist_step, rho_chk;
+            acb_init(diff_step); arb_init(dist_step); arb_init(rho_chk);
+            acb_sub(diff_step, t_nxt, t_cur, P_pc);
+            acb_abs(dist_step, diff_step, P_pc);
+            arb_set_d(rho_chk, rho);
+            if (!arb_le(dist_step, rho_chk)) {
+                if (s_nxt == total_len) {
+                    s_nxt = s_pos + 0.95 * rho;
+                    arb_set_d(frac_a, s_nxt / total_len);
+                    acb_mul_arb(step_vec, dir_seg, frac_a, P_pc);
+                    acb_add(t_nxt, tau_start, step_vec, P_pc);
+                    acb_sub(diff_step, t_nxt, t_cur, P_pc);
+                    acb_abs(dist_step, diff_step, P_pc);
+                }
+                if (!arb_le(dist_step, rho_chk)) {
+                    acb_clear(diff_step); arb_clear(dist_step); arb_clear(rho_chk);
+                    seg_ok = 0; break;
+                }
+            }
+            acb_clear(diff_step); arb_clear(dist_step); arb_clear(rho_chk);
+        }
+
         arf_init(lb_re);
         arb_get_lbound_arf(lb_re, acb_realref(t_nxt), 64);
         double tnxt_re = arf_get_d(lb_re, ARF_RND_DOWN);
@@ -1426,12 +1471,32 @@ static int ac_stage1_sign_lock_all(
     if (is_shifted) _acb_vec_set(bak_hz, hints_z, h_len);
     _acb_vec_set(bak_hall, hints_all, n_all);
 
-    double tau_0_d = ldexp(1.0, (int)J_seed);
-    if (tau_0_d < 1.0) tau_0_d = 1.0;
-
     acb_t t_start, t_end, t_mid;
     acb_init(t_start); acb_init(t_end); acb_init(t_mid);
-    acb_set_d(t_start, tau_0_d); acb_one(t_end);
+    acb_one(t_start);
+    acb_mul_2exp_si(t_start, t_start, J_seed);
+    acb_one(t_end);
+
+    /* Certify initial seed tail < 1/8 at t_start strictly in pure Arb */
+    {
+        arb_t tail_seed, lim_seed;
+        arb_init(tail_seed); arb_init(lim_seed);
+        arb_set_si(lim_seed, 1); arb_mul_2exp_si(lim_seed, lim_seed, -3);
+        for (int s_bump = 0; s_bump < 16; s_bump++) {
+            theta_top_tail_bound_arb(tail_seed, s, 0, acb_realref(t_start), nv->gap_0, lam1_sq, 96);
+            int seed_ok = arb_lt(tail_seed, lim_seed);
+            if (seed_ok && is_shifted) {
+                theta_top_tail_bound_arb(tail_seed, s, 0, acb_realref(t_start), nv->gap_z, lam1_sq, 96);
+                seed_ok = arb_lt(tail_seed, lim_seed);
+            }
+            if (seed_ok) break;
+            acb_mul_2exp_si(t_start, t_start, 1);
+        }
+        arb_clear(tail_seed); arb_clear(lim_seed);
+    }
+
+    double tau_0_d = arf_get_d(arb_midref(acb_realref(t_start)), ARF_RND_NEAR);
+    if (tau_0_d < 1.0) tau_0_d = 1.0;
 
     slong K_steps = 0, evals = 0;
     double max_ratio = 0.0;
@@ -1570,11 +1635,11 @@ static int ac_stage2_all_pass(
 
     ac_eval_leading_vec(cur_0, qX0, n_cosets, J_hi, 0, P_hi);
     arb_t tail_top; arb_init(tail_top);
-    theta_top_tail_bound(tail_top, s, J_hi, 1.0, nv->gap_0, lam1_sq, P_hi);
+    theta_top_tail_bound(tail_top, s, J_hi, 1.0, nv->gap_0, lam1_sq, 128);
     for (slong a = 0; a < n_cosets; a++) acb_add_error_arb(cur_0 + a, tail_top);
     if (is_shifted) {
         ac_eval_leading_vec(cur_z, qXz, n_cosets, J_hi, 1, P_hi);
-        theta_top_tail_bound(tail_top, s, J_hi, 1.0, nv->gap_z, lam1_sq, P_hi);
+        theta_top_tail_bound(tail_top, s, J_hi, 1.0, nv->gap_z, lam1_sq, 128);
         for (slong a = 0; a < n_cosets; a++) acb_add_error_arb(cur_z + a, tail_top);
     }
     arb_clear(tail_top);
@@ -1603,10 +1668,10 @@ static int ac_stage2_all_pass(
                 }
             } else {
                 if (a == 0) acb_one(s_lead);
-                else { ac_eval_exp_i_pi_pow2(s_lead, qX0 + a, j, P_hi); acb_mul_2exp_si(s_lead, s_lead, 1); }
+                else { ac_eval_exp_i_pi_pow2(s_lead, qX0 + a, j, 64); acb_mul_2exp_si(s_lead, s_lead, 1); }
                 if (!ac_sqrt_lock(cur_0 + a, G0 + a, s_lead, 1, P_hi)) { ok = 0; break; }
                 if (is_shifted) {
-                    ac_eval_exp_i_pi_pow2(s_lead, qXz + a, j, P_hi);
+                    ac_eval_exp_i_pi_pow2(s_lead, qXz + a, j, 64);
                     if (!ac_sqrt_lock(cur_z + a, Gz + a, s_lead, 1, P_hi)) { ok = 0; break; }
                 }
             }
