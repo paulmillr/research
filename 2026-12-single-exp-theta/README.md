@@ -1,36 +1,42 @@
 # Single-Exponential High-Precision Evaluation of Complex Riemann Theta Functions
 
-Standalone computational number theory and lattice algorithms manuscript establishing a single-exponential $`\widetilde{O}(2^{2s}\mathrm{poly}(L)B^2)`$-time, $`\widetilde{O}(2^s\mathrm{poly}(L,B))`$-space zero-error Las Vegas algorithm for evaluating rank-$`s`$ complex Riemann theta functions across $`\mathcal{F}_s \times (\mathbb{Q}+i\mathbb{Q})^s`$, together with multidimensional anti-concentration, derandomization, and symplectic hardness barriers. All theorem statements, proofs, algorithmic specifications, and verification details live in [`2026-12-single-exp-theta.pdf`](2026-12-single-exp-theta.pdf) / [`main.txt`](./2026-12-single-exp-theta/main.txt) (Appendices A–F).
+**Author:** Paul Miller
 
-## Files
+Standalone computational number theory and lattice algorithms manuscript establishing a canonical simultaneous single-exponential, quasi-linear-precision $\widetilde{O}(2^{2s}\mathrm{poly}(L)M(B)\log B)$-time, $\widetilde{O}(2^s\mathrm{poly}(L,B))$-space zero-error Las Vegas framework (Theorem 3.4 / Algorithm A.2 + Single-Circle Streaming Discrete Poisson–Cauchy: $M = 1$ six-point auxiliary shift $z_t + W_{\mathrm{unit}}$, zero Chebyshev interpolation, zero $\Omega$-perturbation, with $K_Y$-, $\lambda_1$-, and $B$-free $O(s^3)$ zero-avoidance margin across all $\mathcal{F}_s$ and $O(s^2 \log s)$ on orthogonal/diagonal $Y$) for evaluating rank-$s$ complex Riemann theta functions across $\mathcal{F}_s \times (\mathbb{Q}+i\mathbb{Q})^s$, together with polar-cone anti-concentration, symplectic #P / ETH hardness barriers, derandomization limits, a certified proof-carrying C11 library built on FLINT/Arb, and a 17-module Lean 4 formalization (with pure-kernel certificate verification through worst-case genus $s = 14$, `536.8M` pairwise Voronoi checks).
 
-- [`2026-12-single-exp-theta.pdf`](https://hexagonmath.org/2612.04947v1) — Typeset `pdfLaTeX` manuscript (main paper + Technical Appendices A–F).
-- [`main.tex`](main.tex) — Self-contained pure-ASCII `pdfLaTeX` source generated from `main.txt`.
-- [`main.txt`](main.txt) — Canonical plain-text source of the manuscript.
-- [`reproduce.py`](reproduce.py) — Standalone verification driver (pure Python stdlib; checks prototype witnesses, exact rational/Decimal regressions, cost formulas, and `main.txt`/`2026-12-single-exp-theta.pdf` parity).
-- [`theta_solver/`](theta_solver/) — Pure-Python stdlib verification prototype for small-$s$ benchmarks and regressions.
-- [`c_solver/`](c_solver/) — (`1.0.0`, MIT-licensed C11 / FLINT 3.6.0 with C FFI, Python `ctypes` bindings, CMake, and `pkg-config`). Implements exact Voronoi reduction (MV13), streaming zero-error Las Vegas Stage 1 (default, with Alg. A.2 fallback), low-RAM Shared-Arc mode (Alg. A.3), certified all-characteristics mode (`--all-chars`), multi-core high-precision Stage 2 (10k–1M bits), and sparse doubling. Certified against FLINT 3.6.0 `acb_theta_all`.
-    - **Speedups:** matches FLINT at `s=5`, `2.87x` faster at `s=6`, and `19.05x` faster at `s=7` (171.2 MB peak RSS).
-    - **High precision (Stage 2):** `s=3, B=100k` in `259.6 ms`, `s=6, B=10k` in `2.17 s` (`3.12x` faster than FLINT), and `s=3, B=1M` in `4.14 s`.
-    - **Scale:** Shared-Arc certified through `s=10` (`45.9 s`, `288 KB` Stage-1 RAM); `--all-chars` verified through 4,096 characteristics; doubling through `s=12`; MV13 through E8/F10 in `< 0.72 s`.=
-- [`lean/`](lean/) — Standalone Lean 4 (`4.30.0-rc2`) package (`ThetaSolver`, 14 modules, 179 public theorems/lemmas; `0 sorry`, standard axioms only) mechanizing the algebraic, lattice-geometric, finite-DFT streaming sign-locking, and combinatorial core; analytic proofs appear in Appendices B–E (exact scope in Appendix F).
+## Contents
 
-## Build & Verify
+| Path | Description |
+|---|---|
+| [`2026-12-single-exp-theta.pdf`](2026-12-single-exp-theta.pdf) | Typeset 33-page focused journal `pdfLaTeX` manuscript (14 pp main paper + 19 pp Technical Appendices A–E & References). |
+| [`main.tex`](main.tex) | Self-contained pure-ASCII `pdfLaTeX` source generated from `main.txt`. |
+| [`main.txt`](main.txt) | Canonical plain-text source of the manuscript. |
+| [`versions/`](versions/) | Archived TeX snapshots (`v1.tex`, `v2.tex`, `v3.tex`). |
+| [`scripts/`](scripts/) | Paper-specific `txt2tex` builder (`build_theta_tex.py`), notation dialect (`theta_notation.py`), and regression tests (`test_paper_txt2tex.py`). |
+| [`c_solver/`](c_solver/README.md) | C11 library with direct and six-point auxiliary-shift solvers, all-characteristic evaluation, JSON replay and FLINT comparisons. The full-radius check applies to every root used by lower levels. Table 3 and Figure 2 use the revised build. The matched $b=0$ QL and sum comparisons used zero retries under the guard schedule described in the [benchmark notes](c_solver/README.md#benchmarks-linux-x86_64-flint-360). The precision ladders check overlap against `acb_theta_all` with a separate guard. Full JSON replay is available through 4,096 bits. Larger certificates cover Stages 0 and 1 and output radii. |
+| [`lean/`](lean/README.md) | Standalone Lean 4 (`4.36.0`) package (`ThetaSolver`, 17 modules, 250 public theorems/lemmas, 80 public defs/structures/inductives, `0 sorry`, `0 native_decide`, standard axioms only) covering the algebraic, lattice-geometric, finite-DFT Parseval-$L^2$ streaming sign-locking, $M=1$ six-point auxiliary shift (including Polar-Torus $O(s^3) / O(s^2 \log s)$ margin), and bit-packed zero-Mathlib kernel certificate checker (verified live at $s = 11$ in `19.1 s` and $s = 14$ with `536.8M` checks in `12.3 min`). |
+| [`theta_solver/`](theta_solver/README.md) | Pure-Python stdlib verification prototype for small-$s$ witnesses, exact rational/Decimal regressions, and cost-formula checks. |
+| [`reproduce.py`](reproduce.py) | Standalone verification driver checking `theta_solver/` witnesses, regressions, and `main.txt`/`2026-12-single-exp-theta.pdf` parity. |
+
+## Quick Start
 
 `pypy3` is recommended for `reproduce.py` (standard `python3` also works with zero third-party packages; `pdftotext` is used for PDF parity checks):
 
 ```bash
-# Fast smoke test (~65s on pypy3):
+# Fast witness & PDF parity smoke test (~65s on pypy3):
 pypy3 reproduce.py --witness
 
-# Full Table 2 prototype, regression, and PDF parity run (~3 min on pypy3):
+# Full prototype, regression, and PDF parity run (~3 min on pypy3):
 pypy3 reproduce.py
 
-# Build & verify the C11/FLINT 3.6.0 library (libthetasolver 1.0.0) & Python ctypes FFI:
+# Build & verify libthetasolver 1.0.0 (12 C/FLINT suites, Python FFI, JSON certs, FLINT ladder):
 make -C c_solver FLINT_PREFIX=/path/to/flint test
+make -C c_solver FLINT_PREFIX=/path/to/flint ladder
+make -C c_solver FLINT_PREFIX=/path/to/flint tie-ladder  # Figure 2(b), I_2 through 10M bits
 make -C c_solver FLINT_PREFIX=/path/to/flint bench
+make -C c_solver FLINT_PREFIX=/path/to/flint bench-matched
 python3 c_solver/python/thetasolver.py
 
-# Build the standalone Lean 4 algebraic/geometric core:
+# Build the standalone 17-module Lean 4 formalization & kernel certificate checker:
 cd lean && lake build ThetaSolver
 ```

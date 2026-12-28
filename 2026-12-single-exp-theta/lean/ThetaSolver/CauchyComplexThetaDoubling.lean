@@ -26,20 +26,19 @@ theorem proved from first principles (0 `sorry`, 0 `admit`, 0 `native_decide`,
 5. `mod2r_shell_packing_distinct`: Universal Mod-`2r` Shell Packing Theorem (`Thm 2.2`) proving
    for every integer `r ≥ 1` and every quadratic form `Q` (zero dependence on `det(Y)` or `γ_s`)
    that distinct vectors in the same mod-`2rL` coset cannot both satisfy `Q v < d_a + r^2 * lam1`.
-6. `siegel_corner_phase_pi_over_24`: Exact algebraic/analytic proof of `Obs 2.3(1-2)` Part A:
-   for `z = r * exp(i * π / 24)` (`r > 0`), `conj z = exp(-i * π / 12) * z` (the exact modular
-   inversion identity at `ω = e^{iπ/3} ∈ F_1`) and `z ^ 24 = -(r ^ 24 : ℂ)` (exact `180°` sign
-   inversion on `ω I_24 ∈ F_24` against `+1` predicted by `S_0(lam1) = {0}`).
+6. `siegel_corner_phase_pi_over_24`: Algebraic phase-power core of `Obs 2.3(1)` (modular
+   inversion for `θ₀(0, ω)` is proved in App. B.5(1)): given `z = r * exp(i * π / 24)` (`r > 0`),
+   `conj z = exp(-i * π / 12) * z` and `z ^ 24 = -(r ^ 24 : ℂ)`.
 7. `hkz_upper_tri_inverse_exp_growth`: Exact closed-form induction for `Obs 2.3(1-2)` Part B:
    on the HKZ-reduced Siegel matrix `Y = Rᵀ R` (`R_{ii} = 1`, `R_{ij} = -1/2` for `i < j`),
    the inverse vector `u_0 = 1`, `u_{k+1} = (1/2) * (3/2)^k` satisfies `u_k = (1/2) ∑_{j < k} u_j`
    for all `k ≥ 1` (i.e. `Rᵀ u = e_0`) and exact squared norm
    `∑_{j < s} u_j^2 = 1 + (1/5) * ((9/4)^(s - 1) - 1)` for every `s ≥ 1`.
-8. `sqrt_perturbation_pole_amplification`: Exact algebraic/analytic proof of `Obs 2.3(3)`:
-   for `g(h) = 1 - h / h0` with an interior zero `0 < |h0| < 1` and perturbation `δ ≠ 0`, the
-   linearized `ps_sqrt(g(h)^2 + δ)` error series `e_k = (δ / 2) * h0⁻¹ ^ k` satisfies the exact
-   truncated identity `2 * (1 - h / h0) * ∑_{k < d} e_k * h^k = δ * (1 - (h / h0)^d)` and blows
-   up strictly geometrically `|e_k| = (|δ| / 2) * |h0|⁻¹ ^ k < |e_{k+1}|` despite `Ω(1)` endpoints.
+8. `sqrt_perturbation_pole_amplification`: Algebraic linear-model Taylor core of `Obs 2.3(3)`
+   (Rouché's theorem and general holomorphic perturbations are proved in App. B.5(3)): for
+   `g(h) = 1 - h / h0` with `0 < |h0| < 1` and `δ ≠ 0`, the linearized error series
+   `e_k = (δ / 2) * h0⁻¹ ^ k` satisfies `2 * (1 - h / h0) * ∑_{k < d} e_k * h^k = δ * (1 - (h / h0)^d)`
+   and blows up geometrically `|e_k| = (|δ| / 2) * |h0|⁻¹ ^ k < |e_{k+1}|`.
 9. `cauchy_shifted_theta_pos_def_margin`: Universal spectral stability lemma for Real-Chebyshev +
    `τ`-homotopy: for `τ ≥ 1`, `|a| ≤ y`, and `|η| ≤ 1/2`, `(1/2) * τ * y ≤ τ * y + η * a`.
 10. `ball_sign_cert_from_tail_error`: Exact complex ball-sign certification lemma (`Thm 2.2`):
@@ -60,10 +59,12 @@ namespace CauchyComplexThetaDoubling
 
 /-! ## 1. Strict Mod-4 Uniqueness & `O~(2^{3s})` Parallelogram Excess-Halving Descent (`Thm 2.1`) -/
 
-/-- Universal Strict Mod-4 Uniqueness Theorem:
-    If `v ∈ 2L + a` satisfies `Q v < D_a + 4 * lam1` and `v'` lies in the same mod-`4L` coset
-    with `v' ≠ v` (so midpoint `w = (v + v')/2 ∈ 2L + a` satisfies `D_a ≤ Q w` and half-difference
-    `u = (v' - v)/2 ∈ 2L \ {0}` satisfies `4 * lam1 ≤ Q u`), then `Q v < Q v'` strictly. -/
+/-- Parallelogram Uniqueness Core for `Thm 2.1` (Mod-4 Strict Shortest Vector):
+    Given the parallelogram identity `Q v + Q v' = 2 * Q w + 2 * Q u`, upper bound
+    `Q v < D_a + 4 * lam1`, midpoint lower bound `D_a ≤ Q w`, and half-difference lower bound
+    `4 * lam1 ≤ Q u`, deduces `Q v < Q v'` (applied in App. B.3 to same-mod-`4L` coset pairs
+    `w = (v + v')/2 ∈ 2L + a`, `u = (v' - v)/2 ∈ 2L \ {0}`, where quotient counting and BFS
+    completeness are proved). -/
 theorem mod4_strict_unique_shortest
     {V : Type*} (Q : V → ℝ) (v v' w u : V) (D_a lam1 : ℝ)
     (hpara : Q v + Q v' = 2 * Q w + 2 * Q u)
@@ -146,11 +147,11 @@ theorem mod4_enum_card_and_relaxation_bound (s : ℕ) (hs : 1 ≤ s) :
 
 /-! ## 2. Universal Mod-`2r` Shell Packing Theorem (`Thm 2.2`) -/
 
-/-- Universal Mod-`2r` Shell Packing Theorem (`Thm 2.2`):
-    For EVERY positive-definite quadratic form `Q` (zero dependence on `det(Y)` or `γ_s`) and
-    EVERY integer `r ≥ 1`, any two vectors `v1, v2` in the same mod-`2rL` coset with midpoint
-    `w ∈ L + a/2` (`d_a ≤ Q w`) and half-difference `u = r * u0` (`u0 ≠ 0 → r^2 * lam1 ≤ Q u`)
-    cannot both satisfy `Q v < d_a + r^2 * lam1`. Hence `|S_a(r^2 * lam1)| ≤ (2r)^s` universally. -/
+/-- Parallelogram Packing Core for `Thm 2.2` (Mod-`2r` Shell Distinctness):
+    Given the parallelogram identity `Q w + Q u = (Q v1 + Q v2) / 2`, radius bounds
+    `Q v1, Q v2 < d_a + r^2 * lam1`, midpoint bound `d_a ≤ Q w`, and nonzero scaled-difference
+    bound `u0 ≠ 0 → r^2 * lam1 ≤ Q u`, deduces `u0 = 0` (applied in App. B.4 to same-mod-`2rL`
+    pairs to bound `|S_a(r^2 * lam1)| ≤ (2r)^s`). -/
 theorem mod2r_shell_packing_distinct
     {V : Type*} [Zero V] (Q : V → ℝ) (v1 v2 w u u0 : V) (r : ℕ) (d_a lam1 : ℝ)
     (hpara : Q w + Q u = (Q v1 + Q v2) / 2)
@@ -165,13 +166,12 @@ theorem mod2r_shell_packing_distinct
 
 /-! ## 3. Exact `180°` Sign-Inversion & HKZ `2^{1.170 s}` Strip-Collapse Obstructions (`Obs 2.3(1-2)`) -/
 
-/-- Exact Siegel Corner Phase-Inversion Identity (`Obs 2.3(1-2)` Part A):
-    At the Siegel fundamental-domain corner `ω = 1/2 + i √3 / 2 = e^{iπ/3} ∈ F_1`,
-    modular inversion + conjugation forces `conj(θ_0(0, ω)) = e^{-iπ/12} θ_0(0, ω)`, so
-    `θ_0(0, ω) = r * e^{iπ/24}` (`r > 0`). We prove identically for every `r : ℝ`:
+/-- Algebraic phase-exponential identity underlying `Obs 2.3(1)` (the modular inversion
+    `conj(θ_0(0, ω)) = e^{-iπ/12} θ_0(0, ω)` and positivity `Re θ_0(0, ω) > 0` yielding
+    `θ_0(0, ω) = r * e^{iπ/24}` are proved analytically in Appendix B.5(1)). Here we verify
+    identically for every `r : ℝ`:
     (1) `star (r * exp (i * π / 24)) = exp (-i * π / 12) * (r * exp (i * π / 24))`, and
-    (2) `(r * exp (i * π / 24)) ^ 24 = -(r ^ 24 : ℂ)` — exact `180°` sign inversion on `ω I_24`
-        relative to the `+1` predicted by the mod-4 near-tie sum `S_0(λ_1^2) = {0}`! -/
+    (2) `(r * exp (i * π / 24)) ^ 24 = -(r ^ 24 : ℂ)`. -/
 theorem siegel_corner_phase_pi_over_24 (r : ℝ) :
     let z : ℂ := (r : ℂ) * Complex.exp ((Real.pi / 24 : ℝ) * Complex.I)
     star z = Complex.exp ((-(Real.pi / 12) : ℝ) * Complex.I) * z ∧
@@ -235,14 +235,13 @@ private lemma hkzInvVec_sq_sum (k : ℕ) :
     rw [mul_pow, hpow, h94]
     ring
 
-/-- Universal HKZ Upper-Triangular Inverse Exponential Growth Theorem (`Obs 2.3(1-2)` Part B):
-    On the HKZ-reduced Siegel matrix `Y = Rᵀ R ∈ F_s` (`R_{ii} = 1`, `R_{ij} = -1/2` for `i < j`,
-    `det Y = 1`, `λ_1^2(Y) = 1`, all GSO lengths `‖b_i*‖ = 1`), the exact solution `u = R⁻ᵀ e_0`
-    satisfies:
+/-- Exact Recurrence & Squared-Norm Identity for the HKZ Inverse Vector (`Obs 2.3(2)`):
+    For the upper-triangular matrix `R` (`R_{ii} = 1`, `R_{ij} = -1/2` for `i < j`; `Y = Rᵀ R` is
+    HKZ-reduced and outside classical Minkowski `F_s` for `s ≥ 3`, see Appendix B.5(2)), this
+    theorem proves the pure algebraic recurrence and closed-form squared norm of `u = R⁻ᵀ e_0`:
     (1) `u_0 = 1` and `u_{k+1} - (1/2) ∑_{j ≤ k} u_j = 0` for every `k : ℕ` (i.e. `Rᵀ u = e_0`);
-    (2) Exact squared norm `∑_{j < s} u_j^2 = 1 + (1/5) * ((9/4)^(s - 1) - 1)` for every `s ≥ 1`,
-        proving exact `Θ((9/4)^s) = Θ(2^{1.170 s})` collapse of the `X`-homotopy analyticity strip
-        `Y + (Im t) * ((1/2) e_0 e_0ᵀ) ≻ 0`. -/
+    (2) `∑_{j < s} u_j^2 = 1 + (1/5) * ((9/4)^(s - 1) - 1)` for every `s ≥ 1`.
+    The HKZ-reduction verification and resulting `X`-homotopy strip collapse are in Appendix B.5(2). -/
 theorem hkz_upper_tri_inverse_exp_growth (s : ℕ) (hs : 1 ≤ s) :
     hkzInvVec 0 = 1 ∧
     (∀ k : ℕ, hkzInvVec (k + 1) - (1 / 2 : ℝ) * ∑ j ∈ Finset.range (k + 1), hkzInvVec j = 0) ∧

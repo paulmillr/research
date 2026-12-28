@@ -63,7 +63,7 @@ def _blichfeldt_cyl_tail_split(s: int, B0: float, lam1_sq: float, alpha: float, 
 
 def find_B0_tight(s: int, lam1_sq: float, S_scale: float, da_over_lam1: float, alpha: float = 0.48, target: float = 0.50) -> float:
     """Thm 3.2(1) optimal O(s / lam1^2) Blichfeldt split-cylinder anchor height B_0(j; d_a)."""
-    key = (s, round(lam1_sq, 5), round(min(S_scale, 1e6), 4), round(da_over_lam1, 4), round(alpha, 5), round(target, 3))
+    key = (s, lam1_sq, S_scale, da_over_lam1, alpha, target)
     cached = _B0_TIGHT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -117,7 +117,7 @@ def find_B0_tight(s: int, lam1_sq: float, S_scale: float, da_over_lam1: float, a
 
 def find_B0_zero_coset(s: int, lam1_sq: float, S_scale: float, target: float = 0.05) -> float:
     """Exact Blichfeldt anchor height for the zero coset a = 0 under Y-metric."""
-    key = (s, round(lam1_sq, 5), round(min(S_scale, 1e6), 4))
+    key = (s, lam1_sq, S_scale, target)
     cached = _B0Z_TIGHT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -137,11 +137,20 @@ def find_B0_zero_coset(s: int, lam1_sq: float, S_scale: float, target: float = 0
 
 def exact_tight_level_Qpt(s: int, j: int, M: int, K: float, J: int, K_Y: float, lam1_sq: float, tau_min: float = 1.0) -> float:
     """Thm 3.2(1) + Thm 3.2(2) hyperbolic subinterval Mobius-Polya-Cartan bound Q_pt(j)."""
-    qkey = (s, j, M, int(K), J, round(K_Y, 4), round(lam1_sq, 5), round(tau_min, 5))
+    if (
+        not all(math.isfinite(float(x)) for x in (K, K_Y, lam1_sq, tau_min))
+        or s < 1 or j < 0 or M < 1 or J < 1 or K < 0.0 or K_Y < 0.0 or lam1_sq <= 0.0 or tau_min <= 0.0
+    ):
+        raise ValueError(
+            f"Invalid domain parameters: s={s}, j={j}, M={M}, K={K}, J={J}, K_Y={K_Y}, lam1_sq={lam1_sq}, tau_min={tau_min}"
+        )
+    if j > 1000:
+        raise OverflowError(f"Level j={j} exceeds IEEE float64 exponent range for 2^j")
+    qkey = (s, j, M, float(K), J, K_Y, lam1_sq, tau_min)
     qval_c = _QPT_TIGHT_CACHE.get(qkey)
     if qval_c is not None:
         return qval_c
-    sc = float(1 << min(j, 30))
+    sc = math.ldexp(1.0, j)
     S_tot = sc * tau_min
     ln_inv_eta = s * math.log(2.0) + math.log(
         max(10.0, 1250.0 * M * M * (K + 1.0) * J * (2.0 * math.sqrt(2.0 * s) + 6.0) * math.sqrt(s))
@@ -525,7 +534,7 @@ def solve_wider_disk_factored_node(da, top_eval_fn, J, W_inv_eta=16.0, d_ord=18,
         eval_G = lambda h, gp=G_poly: ps_eval(gp, h)
         r_cands = (r_hi, 0.75 * r_hi + 0.25 * r_lo, 0.5 * (r_hi + r_lo), 0.25 * r_hi + 0.75 * r_lo, r_lo)
         f_poly, r_star, _, min_m = circle_cauchy_sqrt_extract(
-            eval_G, sign0, d_ord, r_cand_list=r_cands, theta_cand_list=theta_cands_wd, N_fft=N_fft
+            eval_G, sign0, d_ord, r_cand_list=r_cands, theta_cand_list=theta_cands_wd, N_fft=N_fft, neg_tol=1e-6
         )
         assert r_lo - 1e-12 <= r_star <= r_hi + 1e-12
         modes_lo = [0j] * N_fft
@@ -794,7 +803,7 @@ def find_B0_wunit(
       - Set B (w_v > alpha*mu, Delta_v(Y_k) >= lam1^2(Y_k) >= (1 - delta_Y)*mu^2):
         strictly bounded by min(Blichfeldt W_unit cylinder tail, Thm 2.2 shell r >= 2).
     """
-    key = (s, round(mu_sq, 5), round(min(S_scale, 1e6), 4), round(delta_Y, 8), round(alpha, 5), round(c_anchor, 3))
+    key = (s, mu_sq, S_scale, delta_Y, alpha, c_anchor)
     cached = _B0_WUNIT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -838,7 +847,7 @@ def find_B0_wunit(
 
 def find_B0_zero_wunit(s: int, mu_sq: float, S_scale: float, delta_Y: float, target: float = 0.05) -> float:
     """Exact Blichfeldt anchor height for the zero coset a = 0 under W_unit (Y_k >= (1 - delta_Y) W_unit)."""
-    key = (s, round(mu_sq, 5), round(min(S_scale, 1e6), 4), round(delta_Y, 8))
+    key = (s, mu_sq, S_scale, delta_Y, target)
     cached = _B0Z_WUNIT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -877,11 +886,11 @@ def exact_wunit_tight_level_Qpt(
       - Sec. 3-4 Thm 3.2(2) hyperbolic subinterval Mobius-Polya-Cartan with optimal strip depth u in (0, (1 - delta_Y)*S_tot).
     Strictly non-increasing in lam1^2(Y) >= sqrt(3)/2; worst case attained at lam1^2(Y) = mu^2 = sqrt(3)/2.
     """
-    qkey = (s, j, M, int(K), J, round(delta_Y, 8), round(mu_sq, 5), round(tau_min, 5), round(alpha, 5), round(c_anchor, 3))
+    qkey = (s, j, M, float(K), J, delta_Y, mu_sq, tau_min, alpha, c_anchor)
     cached = _QPT_WUNIT_CACHE.get(qkey)
     if cached is not None:
         return cached
-    sc = float(1 << min(j, 30))
+    sc = math.ldexp(1.0, min(j, 500))  # exact for j <= 500; Q_pt is monotone non-increasing in j
     S_tot = sc * tau_min
     lam1_eff = (1.0 - delta_Y) * mu_sq
     kw_eff = ((1.0 + delta_Y) / (1.0 - delta_Y)) * (0.25 * s)

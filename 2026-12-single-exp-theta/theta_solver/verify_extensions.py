@@ -139,7 +139,7 @@ def _verify_extensions_impl(fast_witness: bool = False):
         max_odd_theta = max(max_odd_theta, abs(tot))
     assert max_odd_theta < 1e-14
 
-    # Thm 4.3(1): Live ZERO-ORACLE K_Y-free Shifted Solver in O~(2^s) space (all 8 Table 2 suites!)
+    # Thm 4.3(1): Live ZERO-ORACLE K_Y-free Shifted Solver (all 8 Table 3 suites!)
     old_prec_ext = getcontext().prec
     getcontext().prec = 80
     rng_sh_sol = random.Random(2026095 + 100)

@@ -12,6 +12,7 @@ Provides deterministic live verification of:
     and strict covolume compression det(S_{22.1}) = 1/det(S_{11}) < 1.
 """
 from decimal import Decimal, getcontext
+from fractions import Fraction
 from itertools import product
 import math
 import random
@@ -221,23 +222,34 @@ def embed_maxcut_s_plus_one(W):
 
 
 def near_identity_all_coset_sweep(S):
-    """Obs 5.3(1) deterministic O(D * 3^D) all-2^D-coset distance & exact tie-count sweep on {-1, 0, 1}^D."""
+    """Obs 5.3(1) deterministic O(D * 3^D) all-2^D-coset exact distance & tie-count sweep on {-1, 0, 1}^D."""
     D = len(S)
     N2 = 1 << D
-    best = [float("inf")] * N2
+    S_fr = [[Fraction(S[i][j]) for j in range(D)] for i in range(D)]
+    best = [None] * N2
     ties = [0] * N2
     for x in product((-1, 0, 1), repeat=D):
-        q = sum(x[i] * S[i][j] * x[j] for i in range(D) for j in range(D))
+        q = Fraction(0)
+        for i in range(D):
+            xi = x[i]
+            if xi:
+                row_i = S_fr[i]
+                q += row_i[i]
+                for j in range(i + 1, D):
+                    xj = x[j]
+                    if xj:
+                        q += (2 * xi * xj) * row_i[j]
         mask = 0
         for i in range(D):
             if x[i] & 1:
                 mask |= (1 << i)
-        if q < best[mask] - 1e-11:
+        cur_b = best[mask]
+        if cur_b is None or q < cur_b:
             best[mask] = q
             ties[mask] = 1
-        elif abs(q - best[mask]) <= 1e-11:
+        elif q == cur_b:
             ties[mask] += 1
-    return best, ties
+    return [float(b) for b in best], ties
 
 
 def verify_hardness_and_obstructions(seed=2026088):

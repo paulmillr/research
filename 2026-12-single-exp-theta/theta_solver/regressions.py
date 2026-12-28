@@ -68,6 +68,19 @@ def verify_code_regressions_early(rng, mu_sq):
         odd_rejected = True
     assert odd_rejected, "Odd-zero G(h) = h - z_0 was not rejected by circle_cauchy_sqrt_extract!"
 
+    # Regression 1b (close-pair non-square rejection): G(h) = (h - 0.5)(h - 0.5001) MUST be rejected
+    pair_rejected = False
+    try:
+        circle_cauchy_sqrt_extract(
+            lambda h: (h - 0.5) * (h - 0.5001),
+            cmath.sqrt(0.5 * 0.5001),
+            d_out=14,
+            N_fft=64,
+        )
+    except RuntimeError:
+        pair_rejected = True
+    assert pair_rejected, "Close-pair non-square (h-0.5)(h-0.5001) was not rejected by circle_cauchy_sqrt_extract!"
+
     # Regression 2 (exact Fraction VR with tol=0): [[1.1, 1e-32], [1e-32, 1.1]] and [[1e-32]]
     old_p_vr = getcontext().prec
     getcontext().prec = 60

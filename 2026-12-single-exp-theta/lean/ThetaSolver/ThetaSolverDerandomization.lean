@@ -129,7 +129,7 @@ theorem unit_upper_tri_backsub_bound (s : ℕ) (v : ℕ → ℝ) (B : ℝ)
   have hmain : ∀ d : ℕ, ∀ m : ℕ, m < s → s - 1 - m = d → |v m| ≤ B * (3 / 2 : ℝ) ^ d := by
     intro d
     induction d using Nat.strong_induction_on with
-    | h d ih =>
+    | ind d ih =>
       intro m hm hdm
       have h1 := hrec m hm
       have hsum :
@@ -152,17 +152,15 @@ theorem unit_upper_tri_backsub_bound (s : ℕ) (v : ℕ → ℝ) (B : ℝ)
           · intro j hj
             rw [Finset.mem_Ico] at hj
             rw [Finset.mem_range]
-            dsimp only
             omega
           · intro j1 hj1 j2 hj2 heq
             rw [Finset.mem_Ico] at hj1 hj2
-            dsimp only at heq
             omega
           · intro r hr
             rw [Finset.mem_range] at hr
             refine ⟨s - 1 - r, ?_, ?_⟩
             · rw [Finset.mem_Ico]; omega
-            · dsimp only; omega
+            · omega
           · intro j _; rfl
         rw [hbij]
         have hg := geom_sum_eq (by norm_num : (3 / 2 : ℝ) ≠ 1) d
@@ -272,7 +270,6 @@ theorem lll_lambda_min_lower_bound {s : ℕ} (hs : 1 ≤ s)
       · intro j hj
         have hgt : k < (j : ℕ) := (Finset.mem_filter.mp hj).2
         rw [Finset.mem_Ico]
-        dsimp only
         exact ⟨by omega, j.isLt⟩
       · intro j1 _ j2 _ heq
         exact Fin.ext heq
@@ -453,12 +450,10 @@ theorem base_q_unique_nonzero_expansion {N : ℕ} (c : Fin N → ℤ) (M : ℕ) 
         have hgt : k0_val < k.val := (Finset.mem_filter.mp hk).2
         rw [Finset.mem_range]
         have hlt := k.isLt
-        dsimp only
         omega
       · intro k1 hk1 k2 hk2 heq
         have h1' : k0_val < k1.val := (Finset.mem_filter.mp hk1).2
         have h2' : k0_val < k2.val := (Finset.mem_filter.mp hk2).2
-        dsimp only at heq
         ext
         omega
       · intro r hr
@@ -471,7 +466,6 @@ theorem base_q_unique_nonzero_expansion {N : ℕ} (c : Fin N → ℤ) (M : ℕ) 
         have hgt : k0_val < k.val := (Finset.mem_filter.mp hk).2
         rw [← pow_add]
         congr 1
-        dsimp only
         omega
     have hgeom_tail : ∑ r ∈ Finset.range (N - (k0_val + 1)), Q⁻¹ ^ r ≤ Q / (Q - 1) := by
       rw [geom_sum_eq hQinv_ne1]
@@ -1038,7 +1032,7 @@ theorem adleman_nonuniform_union_bound {α ι : Type*}
     rcases hnone a ha with ⟨x0, hx0, hbad⟩
     have hsingle := Finset.single_le_sum
       (f := fun x => if bad a x then w a else 0)
-      (fun x _ => by dsimp only; split_ifs <;> [exact hw_nn a ha; exact le_refl 0])
+      (fun x _ => by split_ifs <;> [exact hw_nn a ha; exact le_refl 0])
       hx0
     simp only [if_pos hbad] at hsingle
     exact hsingle
@@ -1073,28 +1067,43 @@ theorem discretized_perturbation_stability (g g_tilde : ℂ) (m : ℝ)
   exact ⟨h1, h2⟩
 
 /-- 1-Parameter Scalar Grid Interval-Union Pigeonhole Theorem (`Thm 6.2(2)`):
-    On `[-1/4, 1/4]` with the uniform grid `grid r = -1/4 + r / (2*T)` (`r : Fin T`, spacing `1/(2*T)`),
-    for ANY family of `N_tot` real intervals `[a m, b m]` (`a m ≤ b m`) whose total length satisfies
+    On `(-1/4, 1/4) \ {0}` with the even-`T` half-shifted midpoint grid
+    `grid r = -1/4 + (2 * r + 1) / (4 * T)` (`r : Fin T`, spacing `1/(2*T)`), EVERY grid point
+    is strictly nonzero (`grid r ≠ 0`, because `2 * r + 1` is odd while `T` is even).
+    For ANY family of `N_tot` real intervals `[a m, b m]` (`a m ≤ b m`) whose total length satisfies
     `∑ m, (b m - a m) ≤ meas_E`:
     (1) The number of bad grid points hitting the union `⋃ m, [a m, b m]` is at most
         `2 * T * meas_E + N_tot`;
-    (2) Whenever `meas_E ≤ 1/8` and `2 * N_tot ≤ T` (`T > 0`), at most `(3/4) * T` grid points are bad,
-        and there EXISTS a deterministic good grid point `r : Fin T` avoiding ALL `N_tot` intervals! -/
+    (2) Whenever `meas_E ≤ 1/8` and `2 * N_tot ≤ T` (`T > 0`, `Even T`), at most `(3/4) * T`
+        grid points are bad, and there EXISTS a deterministic NONZERO good grid point
+        `r : Fin T` (`grid r ≠ 0`) avoiding ALL `N_tot` intervals! -/
 theorem pigeonhole_1d_grid_hitting {T N_tot : ℕ}
     (a b : Fin N_tot → ℝ) (meas_E : ℝ)
-    (hT : 0 < T)
+    (hT : 0 < T) (hT_even : Even T)
     (hab : ∀ m : Fin N_tot, a m ≤ b m)
     (hsum_len : ∑ m : Fin N_tot, (b m - a m) ≤ meas_E)
     (hmeas : meas_E ≤ 1 / 8) (hNT : 2 * N_tot ≤ T) :
-    let grid : Fin T → ℝ := fun r => -(1 / 4 : ℝ) + ((r : ℕ) : ℝ) / (2 * (T : ℝ))
+    let grid : Fin T → ℝ := fun r => -(1 / 4 : ℝ) + (2 * ((r : ℕ) : ℝ) + 1) / (4 * (T : ℝ))
     let bad : Finset (Fin T) :=
       Finset.univ.filter (fun r : Fin T => ∃ m : Fin N_tot, a m ≤ grid r ∧ grid r ≤ b m)
+    (∀ r : Fin T, grid r ≠ 0) ∧
     ((bad.card : ℝ) ≤ 2 * (T : ℝ) * meas_E + (N_tot : ℝ)) ∧
     ((bad.card : ℝ) ≤ (3 / 4 : ℝ) * (T : ℝ)) ∧
-    (∃ r : Fin T, ∀ m : Fin N_tot, ¬ (a m ≤ grid r ∧ grid r ≤ b m)) := by
+    (∃ r : Fin T, grid r ≠ 0 ∧ ∀ m : Fin N_tot, ¬ (a m ≤ grid r ∧ grid r ≤ b m)) := by
   intro grid bad
   have hT_pos : (0 : ℝ) < (T : ℝ) := Nat.cast_pos.mpr hT
   have h2T_pos : (0 : ℝ) < 2 * (T : ℝ) := by linarith
+  have hgrid_ne_zero : ∀ r : Fin T, grid r ≠ 0 := by
+    intro r h0
+    simp only [grid] at h0
+    have h4T_ne : (4 * (T : ℝ)) ≠ 0 := by positivity
+    have heq_r : (2 * ((r : ℕ) : ℝ) + 1) = (T : ℝ) := by
+      have hdiv : (2 * ((r : ℕ) : ℝ) + 1) / (4 * (T : ℝ)) = 1 / 4 := by linarith
+      field_simp [h4T_ne] at hdiv
+      linarith
+    have heq_nat : 2 * r.val + 1 = T := by exact_mod_cast heq_r
+    rcases hT_even with ⟨k, hk⟩
+    omega
   -- Per-interval hitting bound: each [a m, b m] hits at most 2 * T * (b m - a m) + 1 grid points
   let hit : Fin N_tot → Finset (Fin T) := fun m =>
     Finset.univ.filter (fun r : Fin T => a m ≤ grid r ∧ grid r ≤ b m)
@@ -1172,9 +1181,9 @@ theorem pigeonhole_1d_grid_hitting {T N_tot : ℕ}
       simp [hall r]
     rw [heq] at hbad_lt
     exact lt_irrefl _ hbad_lt
-  refine ⟨hbad_r, hbad_34, ?_⟩
+  refine ⟨hgrid_ne_zero, hbad_r, hbad_34, ?_⟩
   rcases hex with ⟨r, hr⟩
-  refine ⟨r, ?_⟩
+  refine ⟨r, hgrid_ne_zero r, ?_⟩
   intro m hm
   apply hr
   exact Finset.mem_filter.mpr ⟨Finset.mem_univ r, ⟨m, hm⟩⟩

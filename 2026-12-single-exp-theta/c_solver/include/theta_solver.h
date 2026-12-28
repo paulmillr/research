@@ -6,6 +6,12 @@
 #define THETA_SOLVER_VERSION_PATCH 0
 #define THETA_SOLVER_VERSION_STRING "1.0.0"
 
+/* Safe rank & precision bounds to prevent shift UB, stack overflow, and allocation wraparound */
+#define THETA_MAX_RANK           28
+#define THETA_MAX_ALL_CHARS_RANK 14
+#define THETA_MAX_PREC_BITS      500000000L
+#define THETA_MAX_THREADS        1024
+
 #include <stdint.h>
 #include <stddef.h>
 #include <flint/flint.h>
@@ -31,10 +37,10 @@ typedef enum {
     THETA_MODE_STRICT_DAG    = 1,  /* Alg A.4 with verbatim Step-0 DAG formulas */
     THETA_MODE_DIRECT_TIEFREE = 2, /* Thm 4.3(2) unperturbed single-node fast path */
     THETA_MODE_KRONECKER_DET = 3,  /* Thm 6.1(2) deterministic Kronecker Delta_Y (z=0) */
-    THETA_MODE_SHARED_ARC       = 4, /* Optional Alg A.3 Shared-Arc d=1 Monte Carlo Stage 1 */
     THETA_MODE_STREAM_PC        = 5, /* O(1)-array Streaming Poisson-Cauchy zero-error LV Stage 1 */
     THETA_MODE_CIRCLE_FFT       = 6, /* Explicit Alg A.2 Circle-FFT full Alg A.4 Las Vegas */
-    THETA_MODE_CIRCLE_FFT_DIRECT = 7 /* Explicit Alg A.2 Circle-FFT Direct Tie-Free (Thm 4.3(2)) */
+    THETA_MODE_CIRCLE_FFT_DIRECT = 7, /* Explicit Alg A.2 Circle-FFT Direct Tie-Free (Thm 4.3(2)) */
+    THETA_MODE_AUX_SHIFT        = 8  /* Alg A.5 (Thm 4.5): M=1 6-pt auxiliary shift z_t + W_unit */
 } theta_mode_t;
 
 typedef enum {
@@ -59,6 +65,7 @@ typedef struct {
     uint64_t seed;
     int num_threads;
     int max_trials;
+    const char *checkpoint_dir; /* Optional Stage-2 atomic disk checkpoint directory (NULL = off) */
 } theta_opts_t;
 
 typedef struct {
@@ -90,6 +97,59 @@ int theta_flint_eval_modified(
     acb_ptr raw_theta_out,     /* length 2^s, or NULL */
     const theta_input_t *in,
     slong prec);
+
+/* Matched b = 0 FLINT baseline using acb_theta_sum (all_a=1, all_b=0, tilde=1).
+ * Evaluates only the 2^s b=0 modified theta values (same output count as theta_solve).
+ * Returns 0 iff every output is finite with Euclidean radius < 2^{-target_bits}
+ * (when target_bits > 0).
+ */
+int theta_flint_eval_sum_b0(
+    acb_ptr theta_tilde_out,   /* length 2^s */
+    const theta_input_t *in,
+    slong prec,
+    slong target_bits);
+
+/* Matched b = 0 FLINT quasilinear baseline using acb_theta_ql_exact (all=0, shifted_prec=1).
+ * Automatically retries at doubled working precision on wide/non-finite intervals,
+ * recording retry count, successful-call time (ms), and total time including retries (ms).
+ * Returns 0 iff every output is finite with Euclidean radius < 2^{-target_bits}
+ * (when target_bits > 0).
+ */
+int theta_flint_eval_ql_b0(
+    acb_ptr theta_tilde_out,   /* length 2^s */
+    const theta_input_t *in,
+    slong init_prec,
+    slong target_bits,
+    int *retries_out,
+    double *ok_call_ms_out,
+    double *total_ms_out);
+
+/* Matched b = 0 FLINT adapters returning BOTH modified theta_tilde_a AND normalized
+ * g_a = exp(pi * d_a) * theta_tilde_a (for unshifted inputs using explicitly shared
+ * exact coset distances d0_shared, or FLINT's own acb_theta_eld_distances if NULL).
+ * Both the FLINT call and the g_a normalization are timed together, and precision is
+ * escalated until BOTH theta_tilde_out AND g_out satisfy Euclidean radius < 2^{-target_bits}. */
+int theta_flint_eval_sum_b0_matched(
+    acb_ptr theta_tilde_out,   /* length 2^s */
+    acb_ptr g_out,             /* length 2^s (required) */
+    const theta_input_t *in,
+    const fmpq *d0_shared,     /* length 2^s exact d_a(Y; 0), or NULL */
+    slong init_prec,
+    slong target_bits,
+    int *retries_out,
+    double *ok_call_ms_out,
+    double *total_ms_out);
+
+int theta_flint_eval_ql_b0_matched(
+    acb_ptr theta_tilde_out,   /* length 2^s */
+    acb_ptr g_out,             /* length 2^s (required) */
+    const theta_input_t *in,
+    const fmpq *d0_shared,     /* length 2^s exact d_a(Y; 0), or NULL */
+    slong init_prec,
+    slong target_bits,
+    int *retries_out,
+    double *ok_call_ms_out,
+    double *total_ms_out);
 
 /* Independent direct-ellipsoid summation oracle (small s) for verifying
  * FLINT convention alignment and doubling identities without circularity.
@@ -198,6 +258,12 @@ int theta_node_voronoi_compute_ex(
     const fmpq *t_k,
     theta_voronoi_backend_t backend);
 
+/* Reuse Stage-0's already-computed VR(Y_red) and coset minimizers directly, running only
+ * the exact VR gap scan (avoids duplicating Voronoi enumeration on the direct path). */
+int theta_node_voronoi_from_stage0(
+    theta_node_voronoi_t *nv,
+    const theta_stage0_t *st);
+
 /* Exact Gram-matrix Micciancio-Voulgaris (MV13) ComputeVoronoi + CVPP backend. */
 int theta_mv13_solve_voronoi_and_mins(
     fmpz_mat_t vr_out,          /* (2 * (2^s - 1)) x s */
@@ -214,6 +280,30 @@ int theta_mv13_solve_voronoi_and_mins(
  * and even/odd slice coset minimizers match direct shifted/unshifted minimizers.
  */
 int theta_verify_kannan_bijection(const fmpq_mat_t Y, const fmpq *t);
+
+/* Independent exact Stage-0 / node Voronoi certificate check:
+ * verifies Y_k is symmetric & SPD, nv->vr generates Z^s via exact integer HNF,
+ * independently reconstructs VR(Y_k) via exact Gram-matrix MV13 ComputeVoronoi
+ * for s <= 8 and verifies VR(Y_k) subseteq nv->vr (returning -4 for s > 8 where
+ * independent completeness reconstruction is not run), verifies every coset
+ * minimizer v0_0/v0_z has exact parity, exact rational quadratic value d0/dz,
+ * satisfies Voronoi minimality against nv->vr, and matches exact gaps.
+ * Returns 0 iff every check passes.
+ */
+int theta_verify_node_voronoi_cert(
+    const theta_node_voronoi_t *nv,
+    const fmpq_mat_t Y_k,
+    const fmpq *t_k);
+
+/* Conditional candidate-set Voronoi certificate check (precondition: caller
+ * guarantees VR(Y_k) subseteq nv->vr). Verifies Y_k SPD, exact HNF Z-spanning
+ * of nv->vr, parity, quadratic values, Voronoi minimality, and exact gaps
+ * relative to nv->vr without independently reconstructing VR(Y_k).
+ */
+int theta_verify_node_voronoi_cert_given_vr(
+    const theta_node_voronoi_t *nv,
+    const fmpq_mat_t Y_k,
+    const fmpq *t_k);
 
 /* Deterministic ChaCha20 CSPRNG for reproducible dyadic GOE/Gaussian draws */
 typedef struct {
@@ -554,7 +644,18 @@ void theta_output_clear(theta_output_t *out);
 void theta_params_init(theta_params_t *pm);
 void theta_params_clear(theta_params_t *pm);
 
-/* Compute universal mod-2r shell envelope log2(E(s, scale_lam1_sq)) (Thm 2.2 / App B.4) */
+/* Compute certified pure-Arb upper bound on the universal mod-2r shell packing
+ * majorant E(s, c) = sum_{r>=1} (2*r)^s * exp(-pi * c * (r - 1)^2) (Thm 2.2 / App B.4)
+ * using an Arb-certified adaptive geometric tail (zero IEEE-754 double trust).
+ * Fails closed to +inf if scale_lam1_sq is not strictly positive. */
+void theta_shell_E_ub_arb(
+    arb_t E_ub_out,
+    slong s,
+    const arb_t scale_lam1_sq,
+    slong prec);
+
+/* Compute universal mod-2r shell envelope log2(E(s, scale_lam1_sq)) (Thm 2.2 / App B.4).
+ * Thin outward-rounded wrapper around pure-Arb theta_shell_E_ub_arb. */
 double theta_shell_log2_E(slong s, double scale_lam1_sq);
 
 /* Build Step-0 Chebyshev schedule, exact dyadic nodes zeta_k, and P_hi-bit
@@ -567,8 +668,21 @@ int theta_params_build(
     slong B_draw,
     slong P_hi);
 
+/* Compute pure-Arb certified top-scale tail error bound (Thm 2.2) at level J with gap Delta_min
+ * and lam_1^2 on strict positive lower bound tau_scale_lb, summing outer shells r >= 2 until
+ * the monotone shell ratio ((r+1)/r)^s * exp(-pi*2^J*tau_lb*lam_1^2*(2r-1)) < 1/2 is certified
+ * in Arb and adding the exact geometric remainder (zero hardcoded shell cutoff or double trust). */
+void theta_top_tail_bound_arb(
+    arb_t err_out,
+    slong s,
+    slong J,
+    const arb_t tau_scale_lb,
+    const fmpq_t delta_min,
+    const fmpq_t lam1_sq,
+    slong prec);
+
 /* Compute certified top-scale tail error bound (Thm 2.2) at level J with gap Delta_min
- * and lam_1^2 on scale factor tau_scale >= 1. */
+ * and lam_1^2 on scale factor tau_scale >= 1 (thin wrapper over theta_top_tail_bound_arb). */
 void theta_top_tail_bound(
     arb_t err_out,
     slong s,
@@ -600,32 +714,11 @@ int theta_stage1_circle_sign_lock(
     theta_stage1_cert_t *cert,
     theta_doubling_stats_t *stats);
 
-/* Stage 1 Alternate (Alg. A.3): Shared-Arc d = 1 Monte Carlo RAM-compression mode.
- * Walks two-ray complex arcs 0 -> z_mid -> 1 with scalar N_pts = 1 evaluations
- * (zero Circle-FFT buffers, O(2^s * P_arc) working memory, ~N_fft x RAM compression)
- * and Arb half-plane guard Re(w conj(h)) >= (3/4) |w| |h|.
- * Returns 0 on success, nonzero on failure.
- */
-int theta_stage1_shared_arc_sign_lock(
-    acb_ptr hints_0_out,        /* length (J_seed + 1) * 2^s */
-    acb_ptr hints_z_out,        /* length (J_seed + 1) * 2^s, or NULL if !has_shift */
-    const fmpq_mat_t X_k,
-    const fmpq_mat_t Y_k,
-    const fmpq *u_k,            /* NULL if !has_shift */
-    const theta_node_voronoi_t *nv,
-    slong J_seed,
-    slong J_init,
-    slong P_arc,
-    slong L_bits,
-    slong B_bits,
-    uint64_t arc_seed,
-    theta_stage1_cert_t *cert,
-    theta_doubling_stats_t *stats);
-
-/* Stage 1 O(1)-Array Streaming Discrete Poisson-Cauchy Zero-Error Las Vegas Mode:
- * Streams N scalar circle points per active level into a single 2^s-entry real accumulator
- * D_bar[a] = (1/N) sum |G_a(w_m) - G_a(t_0)| across concentric top-down disks |t - t_0| <= rho_j,
- * certifying zero-freeness and 0%-error unique analytic square-root sign locking in O(2^s) RAM.
+/* Stage 1 streaming discrete Poisson-Cauchy sign locking.
+ * Stream N samples into per-level RMS and optional first-mode accumulators.
+ * Certify all reused roots on the sampling disk, including those certified
+ * by leading terms. Only level zero may use the smaller target disk.
+ * The accumulators use O(2^s (J_seed + 1)) entries independent of N.
  */
 int theta_stage1_stream_pc_sign_lock(
     acb_ptr hints_0_out,        /* length (J_seed + 1) * 2^s */
@@ -693,6 +786,35 @@ int theta_solve(
     const theta_input_t *in,
     const theta_opts_t *opts);
 
+/* Algorithm A.5 (Theorem 4.5): M = 1 Quasi-Linear-B Six-Point Auxiliary-Shift Solver.
+ * Evaluates all 2^s cosets (theta_tilde_a, g_a) in expected O~(2^{2s} poly(L) M(B) log B)
+ * zero-error Las Vegas time and O~(2^s poly(L, B)) space with ZERO Chebyshev interpolation
+ * and ZERO Omega-perturbation (never taking square roots at z = 0; handles 2^s exact ties,
+ * Omega_m cascading zeros, odd-characteristic zeros, and arbitrary K_Y / lam_1).
+ * Returns 0 on certified success (all output balls certified < 2^-B).
+ */
+int theta_solve_aux_shift(
+    theta_output_t *out,
+    const theta_input_t *in,
+    const theta_opts_t *opts);
+
+/* Lossless atomic binary/hex ball-vector serialization (via FLINT arb_dump_file /
+ * arb_load_file) for separate-process FLINT verification and result persistence.
+ * Returns 0 on success, nonzero on I/O or format/metadata mismatch. */
+int theta_acb_vec_dump_file(
+    const char *path,
+    acb_srcptr vec,
+    slong len,
+    slong s,
+    slong B);
+
+int theta_acb_vec_load_file(
+    acb_ptr vec,
+    slong len,
+    slong expected_s,
+    slong expected_B,
+    const char *path);
+
 /* ============================================================================
  * All-4^s Characteristics Mode (O~(4^s) via Level-0 FWHT Duplication)
  * ============================================================================ */
@@ -723,6 +845,106 @@ int theta_solve_all_chars(
     const theta_input_t *in,
     const theta_opts_t *opts);
 
+/* Algorithm A.5 (M = 1) + Level-0 FWHT All-4^s Characteristics Solver:
+ * evaluates all 4^s characteristics in expected O~(4^s poly(L) M(B) log B) zero-error
+ * Las Vegas time with M = 1 (zero Chebyshev interpolation, zero square roots at z). */
+int theta_solve_aux_shift_all_chars(
+    theta_all_output_t *out,
+    const theta_input_t *in,
+    const theta_opts_t *opts);
+
+/* ============================================================================
+ * Tier 2: Proof-Carrying Certificate Trace & Independent Verification Export
+ * ============================================================================ */
+
+typedef struct {
+    fmpq_t t_cur_re;
+    fmpq_t t_cur_im;
+    fmpq_t t_nxt_re;
+    fmpq_t t_nxt_im;
+    fmpq_t rho;
+    fmpq_t delta;
+    slong N_use;
+    slong j_top;
+    slong J_act_top;
+    double max_ratio;
+} theta_cert_step_t;
+
+typedef struct {
+    slong J_seed;
+    slong J_init;
+    slong P_pc;
+    fmpq_t tau_start_re;
+    fmpq_t tau_start_im;
+    fmpq_t tau_end_re;
+    fmpq_t tau_end_im;
+    slong n_steps;
+    slong cap_steps;
+    theta_cert_step_t *steps;
+} theta_cert_s1_trace_t;
+
+void theta_cert_s1_trace_init(theta_cert_s1_trace_t *tr);
+void theta_cert_s1_trace_reset(theta_cert_s1_trace_t *tr);
+void theta_cert_s1_trace_clear(theta_cert_s1_trace_t *tr);
+
+/* Captured witnesses for Tier 2 / Tier 3A Algorithm A.5 (M = 1) certification. */
+typedef struct {
+    slong s;
+    slong n_cosets;
+    int is_unshifted_z;
+    int n_active;
+    int active_ms[4];
+    theta_stage0_t st;
+    fmpq *t_slot[4];
+    fmpq *u_slot[4];
+    theta_node_voronoi_t nv_slot[4];
+    theta_cert_s1_trace_t trace;
+    acb_ptr hints_s1[4];
+    slong J_seed;
+    slong J_hi;
+    slong P_hi;
+} theta_aux_shift_cert_t;
+
+void theta_aux_shift_cert_init(theta_aux_shift_cert_t *ac, slong s);
+void theta_aux_shift_cert_clear(theta_aux_shift_cert_t *ac);
+
+/* Run Algorithm A.5 (M = 1) and optionally capture full Stage 0/1/2 witnesses for cert export. */
+int theta_solve_aux_shift_capture(
+    theta_output_t *out,
+    theta_aux_shift_cert_t *cert_cap,
+    const theta_input_t *in,
+    const theta_opts_t *opts);
+
+/* Stage-1 Streaming Poisson-Cauchy with optional exact rational disk-chain trace capture. */
+int theta_stage1_stream_pc_sign_lock_trace(
+    acb_ptr hints_0_out,
+    acb_ptr hints_z_out,
+    const fmpq_mat_t X_k,
+    const fmpq_mat_t Y_k,
+    const fmpq *u_k,
+    const theta_node_voronoi_t *nv,
+    slong J_seed,
+    slong J_init,
+    slong P_pc,
+    slong L_bits,
+    slong B_bits,
+    uint64_t detour_seed,
+    theta_stage1_cert_t *cert,
+    theta_cert_s1_trace_t *trace_out,
+    theta_doubling_stats_t *stats);
+
+/* Solve and emit a complete, self-contained proof-carrying JSON certificate
+ * (exact Stage-0 algebra & Voronoi minimality, exact rational Stage-1 Streaming
+ * Poisson-Cauchy disk chain, Stage-2 locked hints & Chebyshev schedule, and
+ * certified output balls) independently verifiable by verify_cert.py.
+ * Returns 0 on certified success and sets *cert_json_out (free with theta_ffi_free_str).
+ */
+int theta_solve_emit_cert_json(
+    theta_output_t *out,
+    char **cert_json_out,
+    const theta_input_t *in,
+    const theta_opts_t *opts);
+
 /* ============================================================================
  * Header-Free C FFI (for Python ctypes / Rust / Julia / external callers)
  * ============================================================================ */
@@ -735,7 +957,7 @@ const char *theta_solver_version(void);
  *   B              : target absolute precision in bits (< 2^-B)
  *   all_chars      : 0 for 2^s cosets (a, 0); 1 for all 4^s characteristics (a, b)
  *   mode           : theta_mode_t enum value (0 = default zero-error Stream-PC LV,
- *                    2 = direct tie-free, 4 = Alg A.3 shared-arc, 6 = Alg A.2 circle-FFT)
+ *                    2 = direct tie-free, 5 = Stream-PC LV, 6 = Alg A.2 circle-FFT, 8 = Alg A.5 aux-shift)
  *   num_threads    : OpenMP thread count (0 = auto)
  *   seed           : deterministic RNG seed (0 = default)
  *   digits         : decimal digits for Arb interval strings (0 = ceil(B * log10(2)) + 4)

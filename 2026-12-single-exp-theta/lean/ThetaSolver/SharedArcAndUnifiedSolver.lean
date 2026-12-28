@@ -158,7 +158,7 @@ theorem shared_arc_jensen_markov_union
     have hrhs : ∑ k : Fin N, (1 / (N : ℝ)) * x k = (∑ k : Fin N, x k) / (N : ℝ) := by
       rw [← Finset.mul_sum, one_div_mul_eq_div]
     have hlhs : ∏ k : Fin N, (x k) ^ (1 / (N : ℝ)) = (∏ k : Fin N, x k) ^ (1 / (N : ℝ)) := by
-      rw [Real.finset_prod_rpow Finset.univ x (fun k _ => le_of_lt (hx k))]
+      rw [Real.finsetProd_rpow Finset.univ x (fun k _ => le_of_lt (hx k))]
     linarith
   have hprod_le : ∏ k : Fin N, x k ≤ t ^ N := by
     have hpow := Real.rpow_le_rpow (by positivity) hprod_rpow (le_of_lt hN_pos)

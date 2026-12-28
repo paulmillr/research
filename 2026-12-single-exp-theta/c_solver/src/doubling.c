@@ -1,4 +1,5 @@
 #include "theta_solver.h"
+#include "stage1_fast_ball.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -11,6 +12,18 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+
+static int dbl_clamp_threads(slong work)
+{
+#ifdef _OPENMP
+    int mt = omp_get_max_threads();
+    if (work < 1) return 1;
+    return (work < (slong)mt) ? (int)work : mt;
+#else
+    (void)work;
+    return 1;
+#endif
+}
 
 /* ============================================================================
  * Theorem 4.1(4) Certified Low-Scale FWHT Eligibility Selector
@@ -178,13 +191,17 @@ int theta_doubling_ldexp_batch(
     slong prec,
     theta_doubling_stats_t *stats)
 {
+    if (s < 1 || s > THETA_MAX_RANK || N_pts < 1 || prec < 1 || prec > THETA_MAX_PREC_BITS ||
+        !G_out || !g0_in || !d0 || !tau_c)
+        return -1;
     const slong n_cosets = WORD(1) << s;
     const int is_shifted = (gz_in != NULL);
     if (is_shifted && dz == NULL) return -1;
+    if (N_pts > WORD_MAX / n_cosets) return -1;
 
-    /* Verify Re(tau_c[q]) > 0 on all sample points */
+    /* Verify Re(tau_c[q]) > 0 and finite on all sample points */
     for (slong q = 0; q < N_pts; q++) {
-        if (!arb_is_positive(acb_realref(tau_c + q)))
+        if (!acb_is_finite(tau_c + q) || !arb_is_positive(acb_realref(tau_c + q)))
             return -2;
     }
 
@@ -202,14 +219,12 @@ int theta_doubling_ldexp_batch(
     fmpz *e0 = _fmpz_vec_init(total);
     acb_ptr u0 = _acb_vec_init(total);
     acb_ptr inv_m0 = _acb_vec_init(total);
-    mag_ptr mag_u0 = (mag_ptr)malloc((size_t)total * sizeof(mag_struct));
-    for (slong i = 0; i < total; i++) mag_init(mag_u0 + i);
+    mag_ptr mag_u0 = _mag_vec_init(total);
 
     fmpz *ez = is_shifted ? _fmpz_vec_init(total) : NULL;
     acb_ptr uz = is_shifted ? _acb_vec_init(total) : NULL;
     acb_ptr inv_mz = is_shifted ? _acb_vec_init(total) : NULL;
-    mag_ptr mag_uz = is_shifted ? (mag_ptr)malloc((size_t)total * sizeof(mag_struct)) : NULL;
-    if (mag_uz) for (slong i = 0; i < total; i++) mag_init(mag_uz + i);
+    mag_ptr mag_uz = is_shifted ? _mag_vec_init(total) : NULL;
 
     /* Detect conjugate symmetry tau_c[N_pts - q] == conj(tau_c[q]) (true for all Circle-FFT batches!) */
     int conj_sym = (N_pts >= 4 && (N_pts & 1) == 0);
@@ -276,11 +291,132 @@ int theta_doubling_ldexp_batch(
     arb_clear(ln2_val);
     arb_clear(pi_over_ln2);
 
-    /* Main O(2^{2s} * N_pts) zero-exp ldexp accumulation loop with rigorous mag tail-skip */
+    /* Main O(2^{2s} * N_pts) zero-exp ldexp accumulation loop with rigorous mag tail-skip.
+     * When N_pts == 1, prec >= 4096, and n_cosets < 2 * max_threads, parallelize across
+     * unique symmetric (a, c, c^a) pairs (or all (a, c) pairs when shifted) using per-coset
+     * locks and ZERO intermediate prods[] buffer to saturate all cores at low RAM. */
     int gap_err = 0;
     slong global_max_de = -1000000000L;
     const slong skip_de_thresh = -(prec + 16);
 
+    int use_pair_par = 0;
+#ifdef _OPENMP
+    if (N_pts == 1 && !omp_in_parallel() && prec >= 4096) {
+        int max_t = omp_get_max_threads();
+        if (max_t > 1 && n_cosets < 2 * max_t)
+            use_pair_par = 1;
+    }
+#endif
+
+    if (use_pair_par) {
+        typedef struct {
+            slong a;
+            slong c;
+            slong ca;
+            int active;
+            int is_diag;
+        } ldexp_pair_t;
+
+        const slong max_pairs = is_shifted ? (n_cosets * n_cosets) : (n_cosets * (n_cosets + 1) / 2);
+        ldexp_pair_t *pairs = (ldexp_pair_t *)malloc((size_t)max_pairs * sizeof(ldexp_pair_t));
+        fmpz *pair_de = _fmpz_vec_init(max_pairs);
+        fmpq_t gap_chk;
+        fmpq_init(gap_chk);
+        slong n_pairs = 0;
+
+        slong n_active = 0;
+        for (slong a = 0; a < n_cosets; a++) {
+            acb_zero(G_out + a);
+            const fmpz *ea = (is_shifted ? ez : e0) + a;
+            for (slong c = 0; c < n_cosets; c++) {
+                slong ca = c ^ a;
+                if (!is_shifted && c > ca) continue;
+                fmpz_add(pair_de + n_pairs, (is_shifted ? ez : e0) + ca, e0 + c);
+                fmpz_sub(pair_de + n_pairs, pair_de + n_pairs, ea);
+                if (fmpz_sgn(pair_de + n_pairs) > 0) {
+                    fmpq_add(gap_chk, (is_shifted ? dz : d0) + ca, d0 + c);
+                    fmpq_sub(gap_chk, gap_chk, (is_shifted ? dz : d0) + a);
+                    if (fmpq_sgn(gap_chk) < 0) gap_err = 1;
+                }
+                if (fmpz_fits_si(pair_de + n_pairs)) {
+                    slong de_si = fmpz_get_si(pair_de + n_pairs);
+                    if (de_si > global_max_de) global_max_de = de_si;
+                }
+                pairs[n_pairs].a = a;
+                pairs[n_pairs].c = c;
+                pairs[n_pairs].ca = ca;
+                pairs[n_pairs].is_diag = (!is_shifted && c == ca);
+                pairs[n_pairs].active = (fmpz_cmp_si(pair_de + n_pairs, skip_de_thresh) >= 0);
+                if (pairs[n_pairs].active) n_active++;
+                n_pairs++;
+            }
+        }
+        fmpq_clear(gap_chk);
+
+#ifdef _OPENMP
+        omp_lock_t *locks = (omp_lock_t *)malloc((size_t)n_cosets * sizeof(omp_lock_t));
+        for (slong a = 0; a < n_cosets; a++) omp_init_lock(&locks[a]);
+#endif
+
+        slong pair_work = (prec < 262144 && n_active > n_cosets) ? n_cosets : n_active;
+        #pragma omp parallel num_threads(dbl_clamp_threads(pair_work))
+        {
+            acb_t prod; acb_init(prod);
+            mag_t tmag; mag_init(tmag);
+
+            #pragma omp for schedule(dynamic, 1)
+            for (slong p = 0; p < n_pairs; p++) {
+                slong a = pairs[p].a;
+                slong c = pairs[p].c;
+                slong ca = pairs[p].ca;
+                if (!pairs[p].active) {
+                    mag_mul(tmag, (is_shifted ? mag_uz : mag_u0) + ca, mag_u0 + c);
+                    if (!is_shifted && !pairs[p].is_diag) mag_mul_2exp_si(tmag, tmag, 1);
+                    mag_mul_2exp_fmpz(tmag, tmag, pair_de + p);
+#ifdef _OPENMP
+                    omp_set_lock(&locks[a]);
+#endif
+                    mag_add(arb_radref(acb_realref(G_out + a)), arb_radref(acb_realref(G_out + a)), tmag);
+                    mag_add(arb_radref(acb_imagref(G_out + a)), arb_radref(acb_imagref(G_out + a)), tmag);
+#ifdef _OPENMP
+                    omp_unset_lock(&locks[a]);
+#endif
+                    continue;
+                }
+                if (pairs[p].is_diag) {
+                    acb_sqr(prod, u0 + c, prec);
+                } else {
+                    acb_mul(prod, (is_shifted ? uz : u0) + ca, u0 + c, prec);
+                    if (!is_shifted) acb_mul_2exp_si(prod, prod, 1);
+                }
+                acb_mul_2exp_fmpz(prod, prod, pair_de + p);
+#ifdef _OPENMP
+                omp_set_lock(&locks[a]);
+#endif
+                acb_add(G_out + a, G_out + a, prod, prec);
+#ifdef _OPENMP
+                omp_unset_lock(&locks[a]);
+#endif
+            }
+
+            mag_clear(tmag);
+            acb_clear(prod);
+        }
+
+#ifdef _OPENMP
+        for (slong a = 0; a < n_cosets; a++) omp_destroy_lock(&locks[a]);
+        free(locks);
+#endif
+
+        acb_srcptr inv_out = is_shifted ? inv_mz : inv_m0;
+        #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets))
+        for (slong a = 0; a < n_cosets; a++) {
+            acb_mul(G_out + a, G_out + a, inv_out + a, prec);
+        }
+
+        _fmpz_vec_clear(pair_de, max_pairs);
+        free(pairs);
+    } else
     #pragma omp parallel if (!omp_in_parallel() && (n_cosets >= 1024 || (prec >= 4096 && n_cosets >= 8) || (total >= 1024 && N_pts > 1 && n_cosets >= 16)))
     {
         fmpz_t de;
@@ -404,14 +540,12 @@ int theta_doubling_ldexp_batch(
         fmpq_clear(gap_chk);
     }
 
-    for (slong i = 0; i < total; i++) mag_clear(mag_u0 + i);
-    free(mag_u0);
+    _mag_vec_clear(mag_u0, total);
     _fmpz_vec_clear(e0, total);
     _acb_vec_clear(u0, total);
     _acb_vec_clear(inv_m0, total);
     if (is_shifted) {
-        for (slong i = 0; i < total; i++) mag_clear(mag_uz + i);
-        free(mag_uz);
+        _mag_vec_clear(mag_uz, total);
         _fmpz_vec_clear(ez, total);
         _acb_vec_clear(uz, total);
         _acb_vec_clear(inv_mz, total);
@@ -432,22 +566,47 @@ int theta_doubling_ldexp_batch(
 
 static void fwht_inplace_acb(acb_ptr v, slong n, slong prec)
 {
-    acb_t u, w;
-    acb_init(u);
-    acb_init(w);
-    for (slong h = 1; h < n; h <<= 1) {
-        slong step = h << 1;
-        for (slong i = 0; i < n; i += step) {
-            for (slong j = i; j < i + h; j++) {
+    const int use_omp = (!omp_in_parallel() && n >= 256 && prec >= 512);
+    if (!use_omp) {
+        acb_t u, w;
+        acb_init(u);
+        acb_init(w);
+        for (slong h = 1; h < n; h <<= 1) {
+            slong step = h << 1;
+            for (slong i = 0; i < n; i += step) {
+                for (slong j = i; j < i + h; j++) {
+                    acb_add(u, v + j, v + j + h, prec);
+                    acb_sub(w, v + j, v + j + h, prec);
+                    acb_set(v + j, u);
+                    acb_set(v + j + h, w);
+                }
+            }
+        }
+        acb_clear(u);
+        acb_clear(w);
+        return;
+    }
+
+    #pragma omp parallel num_threads(dbl_clamp_threads(n / 2))
+    {
+        acb_t u, w;
+        acb_init(u);
+        acb_init(w);
+        const slong half_n = n >> 1;
+        for (slong h = 1; h < n; h <<= 1) {
+            const slong mask = h - 1;
+            #pragma omp for schedule(static)
+            for (slong p = 0; p < half_n; p++) {
+                slong j = ((p & ~mask) << 1) | (p & mask);
                 acb_add(u, v + j, v + j + h, prec);
                 acb_sub(w, v + j, v + j + h, prec);
                 acb_set(v + j, u);
                 acb_set(v + j + h, w);
             }
         }
+        acb_clear(u);
+        acb_clear(w);
     }
-    acb_clear(u);
-    acb_clear(w);
 }
 
 int theta_doubling_fwht_batch(
@@ -463,13 +622,21 @@ int theta_doubling_fwht_batch(
     slong prec_out,
     theta_doubling_stats_t *stats)
 {
+    if (s < 1 || s > THETA_MAX_RANK || N_pts < 1 || P_fwht < 1 || prec_out < 1 ||
+        !G_out || !g0_in || !d0 || !tau_c)
+        return -1;
     const slong n_cosets = WORD(1) << s;
     const int is_shifted = (gz_in != NULL);
     if (is_shifted && dz == NULL) return -1;
+    for (slong q = 0; q < N_pts; q++) {
+        if (!acb_is_finite(tau_c + q) || !arb_is_positive(acb_realref(tau_c + q)))
+            return -2;
+    }
 
     arb_t pi_val;
     arb_init(pi_val);
     arb_const_pi(pi_val, P_fwht);
+    int finite_ok = 1;
 
     /* Process each sample point q independently (OpenMP across q only when large) */
     #pragma omp parallel for schedule(static) if (!omp_in_parallel() && N_pts >= 32 && n_cosets >= 32)
@@ -539,6 +706,10 @@ int theta_doubling_fwht_batch(
                 acb_mul_2exp_si(conv + a, conv + a, -s);
                 acb_div(l_inv, conv + a, w_out + a, P_fwht);
                 acb_set_round(G_out + a * N_pts + q, l_inv, prec_out);
+                if (!acb_is_finite(G_out + a * N_pts + q)) {
+                    #pragma omp atomic write
+                    finite_ok = 0;
+                }
             }
             acb_clear(l_inv);
         }
@@ -553,6 +724,7 @@ int theta_doubling_fwht_batch(
     }
 
     arb_clear(pi_val);
+    if (!finite_ok) return -3;
     if (stats != NULL)
         stats->fwht_calls++;
     return 0;
@@ -588,13 +760,16 @@ int theta_doubling_bucket_fwht_batch(
     theta_doubling_stats_t *stats,
     theta_sub2s_metrics_t *metrics)
 {
+    if (s < 1 || s > THETA_MAX_RANK || N_pts < 1 || prec < 1 ||
+        !G_out || !g0_in || !d0 || !tau_c)
+        return -1;
     const slong n_cosets = WORD(1) << s;
     const int is_shifted = (gz_in != NULL);
     if (is_shifted && dz == NULL) return -1;
     if (s <= 1) return -4;
 
     for (slong q = 0; q < N_pts; q++) {
-        if (!arb_is_positive(acb_realref(tau_c + q)))
+        if (!acb_is_finite(tau_c + q) || !arb_is_positive(acb_realref(tau_c + q)))
             return -2;
     }
 
@@ -639,19 +814,36 @@ int theta_doubling_bucket_fwht_batch(
     if (!isfinite(L_est) || L_est > 2048.0)
         return -4;
 
+    /* Convert W_d to an exact rational W_q so bucket division k = floor(d / W_q)
+     * yields exact remainders r_q = d - k * W_q strictly in [0, W_q).
+     * Because 0 <= r_q < W_q strictly:
+     *   - r1 + r2 - ra < 2*W_q  ==>  K = k1 + k2 >= ka - 1 ALWAYS (K <= ka - 2 impossible!)
+     *   - r1 + r2 - ra > -W_q   ==>  K >= ka + 2 implies d1 + d2 - da > (K - ka - 1)*W_q! */
+    fmpq_t W_q, q_div, r_q, kW_q;
+    fmpz_t k_z;
+    arf_t w_arf;
+    fmpq_init(W_q); fmpq_init(q_div); fmpq_init(r_q); fmpq_init(kW_q);
+    fmpz_init(k_z);
+    arf_init(w_arf);
+    arf_set_d(w_arf, W_d);
+    arf_get_fmpq(W_q, w_arf);
+    arf_clear(w_arf);
+
     arb_t W_arb, pi_val, ln2_val, chk_lhs, chk_rhs;
     arb_init(W_arb); arb_init(pi_val); arb_init(ln2_val);
     arb_init(chk_lhs); arb_init(chk_rhs);
-    arb_set_d(W_arb, W_d);
+    arb_set_fmpq(W_arb, W_q, P_work);
     arb_const_pi(pi_val, P_work);
     arb_const_log2(ln2_val, P_work);
 
-    /* Certify strictly in Arb that pi * Re(tau_c[q]) * W > P_pad * ln(2) for every q */
+    /* Certify strictly in Arb that pi * Re(tau_c[q]) * W_q > P_pad * ln(2) for every q. */
     arb_mul_si(chk_rhs, ln2_val, P_pad, 96);
     for (slong q = 0; q < N_pts; q++) {
         arb_mul(chk_lhs, acb_realref(tau_c + q), W_arb, 96);
         arb_mul(chk_lhs, chk_lhs, pi_val, 96);
         if (!arb_gt(chk_lhs, chk_rhs)) {
+            fmpq_clear(W_q); fmpq_clear(q_div); fmpq_clear(r_q); fmpq_clear(kW_q);
+            fmpz_clear(k_z);
             arb_clear(W_arb); arb_clear(pi_val); arb_clear(ln2_val);
             arb_clear(chk_lhs); arb_clear(chk_rhs);
             return -4;
@@ -659,51 +851,50 @@ int theta_doubling_bucket_fwht_batch(
     }
     arb_clear(ln2_val); arb_clear(chk_lhs); arb_clear(chk_rhs);
 
-    /* Exact bucket assignment k0[c], r0[c] = d0[c] - k0[c]*W in [0, W] (and kz, rz if shifted) */
+    /* Exact rational bucket assignment k0[c] = floor(d0[c]/W_q), r0[c] = d0[c] - k0[c]*W_q in [0, W_q) */
     slong *k0 = (slong *)malloc((size_t)n_cosets * sizeof(slong));
     arb_ptr r0 = _arb_vec_init(n_cosets);
     slong *kz = is_shifted ? (slong *)malloc((size_t)n_cosets * sizeof(slong)) : NULL;
     arb_ptr rz = is_shifted ? _arb_vec_init(n_cosets) : NULL;
     slong L0 = 1, Lz = 1;
+    int r_cert_ok = (k0 != NULL && (!is_shifted || kz != NULL));
 
-    arb_t d_w, q_w, kW;
-    arb_init(d_w); arb_init(q_w); arb_init(kW);
-    for (slong c = 0; c < n_cosets; c++) {
-        arb_set_fmpq(d_w, d0 + c, P_work);
-        arb_div(q_w, d_w, W_arb, 96);
-        slong kc = arf_get_si(arb_midref(q_w), ARF_RND_FLOOR);
-        if (kc < 0) kc = 0;
-        arb_mul_si(kW, W_arb, kc, P_work);
-        arb_sub(r0 + c, d_w, kW, P_work);
-        if (arb_is_negative(r0 + c) && kc > 0) {
-            kc--;
-            arb_add(r0 + c, r0 + c, W_arb, P_work);
-        } else if (arb_gt(r0 + c, W_arb)) {
-            kc++;
-            arb_sub(r0 + c, r0 + c, W_arb, P_work);
-        }
+    for (slong c = 0; r_cert_ok && c < n_cosets; c++) {
+        fmpq_div(q_div, d0 + c, W_q);
+        fmpz_fdiv_q(k_z, fmpq_numref(q_div), fmpq_denref(q_div));
+        if (fmpz_sgn(k_z) < 0 || !fmpz_fits_si(k_z)) { r_cert_ok = 0; break; }
+        slong kc = fmpz_get_si(k_z);
+        if (kc > 2048) { r_cert_ok = 0; break; }
+        fmpq_mul_fmpz(kW_q, W_q, k_z);
+        fmpq_sub(r_q, d0 + c, kW_q);
+        if (fmpq_sgn(r_q) < 0 || fmpq_cmp(r_q, W_q) >= 0) { r_cert_ok = 0; break; }
+        arb_set_fmpq(r0 + c, r_q, P_work);
         k0[c] = kc;
         if (kc + 1 > L0) L0 = kc + 1;
 
         if (is_shifted) {
-            arb_set_fmpq(d_w, dz + c, P_work);
-            arb_div(q_w, d_w, W_arb, 96);
-            slong kcz = arf_get_si(arb_midref(q_w), ARF_RND_FLOOR);
-            if (kcz < 0) kcz = 0;
-            arb_mul_si(kW, W_arb, kcz, P_work);
-            arb_sub(rz + c, d_w, kW, P_work);
-            if (arb_is_negative(rz + c) && kcz > 0) {
-                kcz--;
-                arb_add(rz + c, rz + c, W_arb, P_work);
-            } else if (arb_gt(rz + c, W_arb)) {
-                kcz++;
-                arb_sub(rz + c, rz + c, W_arb, P_work);
-            }
+            fmpq_div(q_div, dz + c, W_q);
+            fmpz_fdiv_q(k_z, fmpq_numref(q_div), fmpq_denref(q_div));
+            if (fmpz_sgn(k_z) < 0 || !fmpz_fits_si(k_z)) { r_cert_ok = 0; break; }
+            slong kcz = fmpz_get_si(k_z);
+            if (kcz > 2048) { r_cert_ok = 0; break; }
+            fmpq_mul_fmpz(kW_q, W_q, k_z);
+            fmpq_sub(r_q, dz + c, kW_q);
+            if (fmpq_sgn(r_q) < 0 || fmpq_cmp(r_q, W_q) >= 0) { r_cert_ok = 0; break; }
+            arb_set_fmpq(rz + c, r_q, P_work);
             kz[c] = kcz;
             if (kcz + 1 > Lz) Lz = kcz + 1;
         }
     }
-    arb_clear(d_w); arb_clear(q_w); arb_clear(kW);
+    fmpq_clear(W_q); fmpq_clear(q_div); fmpq_clear(r_q); fmpq_clear(kW_q);
+    fmpz_clear(k_z);
+    if (!r_cert_ok) {
+        free(k0); _arb_vec_clear(r0, n_cosets);
+        if (kz) free(kz);
+        if (rz) _arb_vec_clear(rz, n_cosets);
+        arb_clear(W_arb); arb_clear(pi_val);
+        return -4;
+    }
 
     const slong L_out = is_shifted ? Lz : L0;
     const slong L_sum = is_shifted ? (L0 + Lz - 1) : (2 * L0 - 1);
@@ -712,6 +903,14 @@ int theta_doubling_bucket_fwht_batch(
     int *has0 = (int *)calloc((size_t)L0, sizeof(int));
     int *hasz = is_shifted ? (int *)calloc((size_t)Lz, sizeof(int)) : NULL;
     int *needK = (int *)calloc((size_t)(L_sum + 2), sizeof(int));
+    if (!has0 || (is_shifted && !hasz) || !needK) {
+        free(has0); free(hasz); free(needK);
+        free(k0); _arb_vec_clear(r0, n_cosets);
+        if (kz) free(kz);
+        if (rz) _arb_vec_clear(rz, n_cosets);
+        arb_clear(W_arb); arb_clear(pi_val);
+        return -5;
+    }
     for (slong c = 0; c < n_cosets; c++) {
         has0[k0[c]] = 1;
         if (is_shifted) hasz[kz[c]] = 1;
@@ -1101,12 +1300,16 @@ int theta_doubling_tropical_sparse_batch_gap(
     theta_doubling_stats_t *stats,
     theta_sub2s_metrics_t *metrics)
 {
+    if (s < 1 || s > THETA_MAX_RANK || N_pts < 1 || prec < 1 ||
+        !G_out || !g0_in || !d0 || !tau_c)
+        return -1;
     const slong n_cosets = WORD(1) << s;
     const int is_shifted = (gz_in != NULL);
     if (is_shifted && dz == NULL) return -1;
+    if (N_pts > WORD_MAX / n_cosets) return -1;
 
     for (slong q = 0; q < N_pts; q++) {
-        if (!arb_is_positive(acb_realref(tau_c + q)))
+        if (!acb_is_finite(tau_c + q) || !arb_is_positive(acb_realref(tau_c + q)))
             return -2;
     }
 
@@ -1184,14 +1387,12 @@ int theta_doubling_tropical_sparse_batch_gap(
     fmpz *e0 = _fmpz_vec_init(total);
     acb_ptr u0 = _acb_vec_init(total);
     acb_ptr inv_m0 = _acb_vec_init(total);
-    mag_ptr mag_g0 = (mag_ptr)malloc((size_t)total * sizeof(mag_struct));
-    for (slong i = 0; i < total; i++) mag_init(mag_g0 + i);
+    mag_ptr mag_g0 = _mag_vec_init(total);
 
     fmpz *ez = is_shifted ? _fmpz_vec_init(total) : NULL;
     acb_ptr uz = is_shifted ? _acb_vec_init(total) : NULL;
     acb_ptr inv_mz = is_shifted ? _acb_vec_init(total) : NULL;
-    mag_ptr mag_gz = is_shifted ? (mag_ptr)malloc((size_t)total * sizeof(mag_struct)) : NULL;
-    if (mag_gz) for (slong i = 0; i < total; i++) mag_init(mag_gz + i);
+    mag_ptr mag_gz = is_shifted ? _mag_vec_init(total) : NULL;
 
     int conj_sym = (N_pts >= 4 && (N_pts & 1) == 0);
     if (conj_sym) {
@@ -1248,17 +1449,10 @@ int theta_doubling_tropical_sparse_batch_gap(
     /* Precompute suffix sum suf_mag_g0[q * n_cosets + i] = sum_{j >= i} |g0[ord0[j], q]|,
      * max_mag_g0[q], max_mag_gz[q], and per-skipped-pair O(1) tail unit max_pair_tail[q]. */
     const slong shift_bits = prec + s + 20;
-    mag_ptr suf_mag_g0 = (mag_ptr)malloc((size_t)total * sizeof(mag_struct));
-    for (slong i = 0; i < total; i++) mag_init(suf_mag_g0 + i);
-    mag_ptr max_mag_gz = is_shifted ? (mag_ptr)malloc((size_t)N_pts * sizeof(mag_struct)) : NULL;
-    if (max_mag_gz) for (slong q = 0; q < N_pts; q++) { mag_init(max_mag_gz + q); mag_zero(max_mag_gz + q); }
-    mag_ptr max_pair_tail = (mag_ptr)malloc((size_t)N_pts * sizeof(mag_struct));
-    mag_ptr cs_gap_tail   = (mag_ptr)malloc((size_t)N_pts * sizeof(mag_struct));
-    for (slong q = 0; q < N_pts; q++) {
-        mag_init(max_pair_tail + q);
-        mag_init(cs_gap_tail + q);
-        mag_zero(cs_gap_tail + q);
-    }
+    mag_ptr suf_mag_g0 = _mag_vec_init(total);
+    mag_ptr max_mag_gz = is_shifted ? _mag_vec_init(N_pts) : NULL;
+    mag_ptr max_pair_tail = _mag_vec_init(N_pts);
+    mag_ptr cs_gap_tail   = _mag_vec_init(N_pts);
 
     for (slong q = 0; q < N_pts; q++) {
         mag_t mg0_max, m_sq, m_cs_sum;
@@ -1293,16 +1487,153 @@ int theta_doubling_tropical_sparse_batch_gap(
     }
 
     double *eps_cut_arr = (double *)malloc((size_t)N_pts * sizeof(double));
-    for (slong q = 0; q < N_pts; q++) {
-        /* 1.004 outward factor absorbs 2-ULP IEEE-754 double subtraction slack */
-        eps_cut_arr[q] = 1.004 * ((double)(shift_bits + 2) * 0.6931471805599453)
-                       / (3.141592653589793 * tau_re_lb[q]);
+    int eps_cert_ok = 1;
+    {
+        /* Pure-Arb certified sparse cutoff eps_cut_arr[q]:
+         * Certifies strictly in Arb that even after worst-case IEEE-754 double rounding
+         * error (<= 32 * 2^{-52} * (3 * d_max_ub + eps_q)) on (d0_lb[c] + d0_lb[ca]) - da_ub,
+         * every skipped pair obeys pi * Re(tau_c[q]) * delta_exact > shift_bits * ln(2). */
+        arb_t pi_c, ln2_c, req_c, denom_c, eps_a, cush_a, eff_a, lhs_c, rhs_c;
+        arf_t ub_e;
+        arb_init(pi_c); arb_init(ln2_c); arb_init(req_c); arb_init(denom_c);
+        arb_init(eps_a); arb_init(cush_a); arb_init(eff_a); arb_init(lhs_c); arb_init(rhs_c);
+        arf_init(ub_e);
+        arb_const_pi(pi_c, 96);
+        arb_const_log2(ln2_c, 96);
+        arb_mul_si(rhs_c, ln2_c, shift_bits, 96);
+        arb_mul_si(req_c, ln2_c, shift_bits + 2, 96);
+        for (slong q = 0; q < N_pts; q++) {
+            arb_mul(denom_c, pi_c, acb_realref(tau_c + q), 96);
+            arb_div(eps_a, req_c, denom_c, 96);
+            arb_set_d(cush_a, 3.0 * d_max_ub);
+            arb_add(cush_a, cush_a, eps_a, 96);
+            arb_mul_2exp_si(cush_a, cush_a, -44); /* 256 * 2^{-52} worst-case rounding cushion */
+            arb_add(eps_a, eps_a, cush_a, 96);
+            arb_get_ubound_arf(ub_e, eps_a, 96);
+            double eq_d = arf_get_d(ub_e, ARF_RND_UP);
+            if (!isfinite(eq_d) || eq_d <= 0.0) { eps_cert_ok = 0; break; }
+            eps_cut_arr[q] = eq_d;
+            /* Strict Arb post-check on exact double value eq_d minus worst-case rounding cushion */
+            arb_set_d(eps_a, eq_d);
+            arb_set_d(cush_a, 3.0 * d_max_ub + eq_d);
+            arb_mul_2exp_si(cush_a, cush_a, -45); /* 128 * 2^{-52} */
+            arb_sub(eff_a, eps_a, cush_a, 96);
+            arb_mul(lhs_c, denom_c, eff_a, 96);
+            if (!arb_gt(lhs_c, rhs_c)) { eps_cert_ok = 0; break; }
+        }
+        arf_clear(ub_e);
+        arb_clear(pi_c); arb_clear(ln2_c); arb_clear(req_c); arb_clear(denom_c);
+        arb_clear(eps_a); arb_clear(cush_a); arb_clear(eff_a); arb_clear(lhs_c); arb_clear(rhs_c);
+    }
+    if (!eps_cert_ok) {
+        free(eps_cut_arr);
+        free(d0_lb); free(d0_ub);
+        if (dz_lb) free(dz_lb);
+        if (dz_ub) free(dz_ub);
+        if (gap_lb) free(gap_lb);
+        free(tau_re_lb); free(ord0); free(rank0);
+        _mag_vec_clear(mag_g0, total); if (mag_gz) _mag_vec_clear(mag_gz, total);
+        _mag_vec_clear(suf_mag_g0, total); if (max_mag_gz) _mag_vec_clear(max_mag_gz, N_pts);
+        _mag_vec_clear(max_pair_tail, N_pts); _mag_vec_clear(cs_gap_tail, N_pts);
+        _acb_vec_clear(u0, total); _fmpz_vec_clear(e0, total); _acb_vec_clear(inv_m0, total);
+        if (is_shifted) {
+            _acb_vec_clear(uz, total); _fmpz_vec_clear(ez, total); _acb_vec_clear(inv_mz, total);
+        }
+        return -4;
     }
 
     int gap_err = 0;
     slong global_max_de = -1000000000L;
     int64_t global_visited = 0;
     int64_t global_surviving = 0;
+
+    /* Certified AVX-512 double-ball fast path for scalar Stage-1 calls (N_pts == 1, prec <= 64) */
+    if (N_pts == 1 && prec <= 64 && n_cosets >= 8) {
+        int fits_si = 1;
+        slong *e0_si = (slong *)malloc((size_t)n_cosets * sizeof(slong));
+        slong *ez_si = is_shifted ? (slong *)malloc((size_t)n_cosets * sizeof(slong)) : NULL;
+        double *d0_lb_ord = (double *)malloc((size_t)n_cosets * sizeof(double));
+        for (slong i = 0; i < n_cosets; i++) {
+            d0_lb_ord[i] = d0_lb[ord0[i]];
+            if (fmpz_bits(e0 + i) > 50 || (is_shifted && fmpz_bits(ez + i) > 50)) {
+                fits_si = 0; break;
+            }
+            e0_si[i] = fmpz_get_si(e0 + i);
+            if (is_shifted) ez_si[i] = fmpz_get_si(ez + i);
+        }
+        int fast_ok = 0;
+        if (fits_si) {
+            s1_dball_ws_t dws;
+            s1_dball_ws_init(&dws, n_cosets, is_shifted);
+            slong skip_de_th = -(prec + s + 8);
+            if (!is_shifted) {
+                /* Exact Cauchy-Schwarz suffix sum-of-squares matching stage1_fast_ball contract */
+                mag_ptr suf_sq = (mag_ptr)malloc((size_t)n_cosets * sizeof(mag_struct));
+                mag_t msq;
+                mag_init(msq);
+                for (slong i = 0; i < n_cosets; i++) mag_init(suf_sq + i);
+                mag_mul(suf_sq + (n_cosets - 1), mag_g0 + ord0[n_cosets - 1], mag_g0 + ord0[n_cosets - 1]);
+                for (slong i = n_cosets - 2; i >= 0; i--) {
+                    mag_mul(msq, mag_g0 + ord0[i], mag_g0 + ord0[i]);
+                    mag_add(suf_sq + i, suf_sq + (i + 1), msq);
+                }
+                mag_clear(msq);
+                fast_ok = s1_fast_doubling_sparse_unshifted(
+                    G_out, g0_in, u0, inv_m0, e0_si,
+                    d0_lb, d0_lb_ord, d0_ub, gap_lb, ord0, rank0,
+                    suf_sq, max_pair_tail + 0, cs_gap_tail + 0,
+                    eps_cut_arr[0], shift_bits, skip_de_th,
+                    n_cosets, prec, &dws, &global_max_de);
+                for (slong i = 0; i < n_cosets; i++) mag_clear(suf_sq + i);
+                free(suf_sq);
+            } else {
+                fast_ok = s1_fast_doubling_sparse_shifted(
+                    G_out, g0_in, gz_in, u0, uz, inv_mz, e0_si, ez_si,
+                    d0_lb, d0_lb_ord, dz_lb, dz_ub, gap_lb, ord0,
+                    suf_mag_g0, max_mag_gz + 0, max_pair_tail + 0, cs_gap_tail + 0,
+                    eps_cut_arr[0], shift_bits, skip_de_th,
+                    n_cosets, prec, &dws, &global_max_de);
+            }
+            s1_dball_ws_clear(&dws);
+        }
+        free(e0_si);
+        if (ez_si) free(ez_si);
+        free(d0_lb_ord);
+
+        if (fast_ok) {
+            for (slong q = 0; q < N_pts; q++) {
+                mag_clear(max_pair_tail + q);
+                mag_clear(cs_gap_tail + q);
+            }
+            free(max_pair_tail); free(cs_gap_tail);
+            if (gap_lb) free(gap_lb);
+            for (slong i = 0; i < total; i++) { mag_clear(mag_g0 + i); mag_clear(suf_mag_g0 + i); }
+            free(mag_g0); free(suf_mag_g0);
+            _fmpz_vec_clear(e0, total); _acb_vec_clear(u0, total); _acb_vec_clear(inv_m0, total);
+            if (is_shifted) {
+                for (slong i = 0; i < total; i++) mag_clear(mag_gz + i);
+                free(mag_gz);
+                for (slong q = 0; q < N_pts; q++) mag_clear(max_mag_gz + q);
+                free(max_mag_gz);
+                _fmpz_vec_clear(ez, total); _acb_vec_clear(uz, total); _acb_vec_clear(inv_mz, total);
+                free(dz_lb); free(dz_ub);
+            }
+            free(d0_lb); free(d0_ub); free(ord0); free(rank0);
+            free(tau_re_lb); free(eps_cut_arr);
+            if (metrics != NULL) {
+                metrics->L_buckets = 0; metrics->L_pop = 0; metrics->P_work = prec;
+                metrics->total_pairs = (int64_t)n_cosets * (int64_t)n_cosets;
+                metrics->visited_pairs = metrics->total_pairs;
+                metrics->surviving_pairs = metrics->total_pairs;
+            }
+            if (stats != NULL) {
+                stats->ldexp_calls++;
+                if (stats->ldexp_calls == 1 || global_max_de > stats->max_delta_exp)
+                    stats->max_delta_exp = global_max_de;
+            }
+            return 0;
+        }
+    }
 
     #pragma omp parallel if (!omp_in_parallel() && (n_cosets >= 512 || (prec >= 4096 && n_cosets >= 8) || (total >= 1024 && N_pts > 1 && n_cosets >= 16)))
     {
@@ -1487,24 +1818,18 @@ int theta_doubling_tropical_sparse_batch_gap(
         fmpz_clear(de); acb_clear(prod); acb_clear(acc_q); fmpq_clear(gap_chk);
     }
 
-    for (slong q = 0; q < N_pts; q++) {
-        mag_clear(max_pair_tail + q);
-        mag_clear(cs_gap_tail + q);
-    }
-    free(max_pair_tail);
-    free(cs_gap_tail);
+    _mag_vec_clear(max_pair_tail, N_pts);
+    _mag_vec_clear(cs_gap_tail, N_pts);
     if (gap_lb) free(gap_lb);
 
-    for (slong i = 0; i < total; i++) { mag_clear(mag_g0 + i); mag_clear(suf_mag_g0 + i); }
-    free(mag_g0); free(suf_mag_g0);
+    _mag_vec_clear(mag_g0, total);
+    _mag_vec_clear(suf_mag_g0, total);
     _fmpz_vec_clear(e0, total);
     _acb_vec_clear(u0, total);
     _acb_vec_clear(inv_m0, total);
     if (is_shifted) {
-        for (slong i = 0; i < total; i++) mag_clear(mag_gz + i);
-        free(mag_gz);
-        for (slong q = 0; q < N_pts; q++) mag_clear(max_mag_gz + q);
-        free(max_mag_gz);
+        _mag_vec_clear(mag_gz, total);
+        _mag_vec_clear(max_mag_gz, N_pts);
         _fmpz_vec_clear(ez, total);
         _acb_vec_clear(uz, total);
         _acb_vec_clear(inv_mz, total);
@@ -1870,4 +2195,842 @@ int theta_doubling_step_scalar(
     return theta_doubling_step_batch(
         G_out, g0_in, gz_in, d0, dz, d_max, tau_c_scalar,
         s, 1, prec, L_bits, B_bits, allow_fwht, stats);
+}
+
+/* ============================================================================
+ * Stage-2 O(2^s * B) Top-Down arb_sqrt Exponential Stepper & Cached-Exp Doubling
+ *
+ * Eliminates redundant per-level arb_const_pi, arb_const_log2, and arb_exp calls
+ * across Stage-2 backward doubling j = J_hi - 1 .. 0 (real tau_c = 2^{j+1}),
+ * while preserving exact fmpz/fmpq subadditivity checks, outward-rounded Arb rigor,
+ * pair-parallel low-RAM streaming accumulation, cached-exp FWHT, and tropical-sparse
+ * doubling for both unshifted and shifted evaluations.
+ * ============================================================================ */
+
+static void normalize_arb_2exp_internal(fmpz_t e_io, arb_t m_io)
+{
+    arf_struct *mid = arb_midref(m_io);
+    if (arf_sgn(mid) > 0 && arf_is_finite(mid)) {
+        fmpz_t me, mm, sh;
+        fmpz_init(me); fmpz_init(mm); fmpz_init(sh);
+        arf_get_fmpz_2exp(mm, me, mid);
+        slong mb = (slong)fmpz_bits(mm);
+        fmpz_add_si(sh, me, mb - 1);
+        if (!fmpz_is_zero(sh)) {
+            fmpz_neg(sh, sh);
+            arb_mul_2exp_fmpz(m_io, m_io, sh);
+            fmpz_sub(e_io, e_io, sh);
+        }
+        fmpz_clear(me); fmpz_clear(mm); fmpz_clear(sh);
+    }
+}
+
+void theta_exp_stepper_init(
+    fmpz *e_cur,
+    arb_ptr m_cur,
+    const fmpq *d,
+    slong n_cosets,
+    slong k_init,
+    slong exp_prec,
+    slong init_prec)
+{
+    if (init_prec < exp_prec) init_prec = exp_prec;
+
+    arb_t pi_val, ln2_val, pi_over_ln2, tau_re;
+    arb_init(pi_val); arb_init(ln2_val); arb_init(pi_over_ln2); arb_init(tau_re);
+    arb_const_pi(pi_val, init_prec);
+    arb_const_log2(ln2_val, init_prec);
+    arb_div(pi_over_ln2, pi_val, ln2_val, init_prec);
+    arb_one(tau_re);
+    arb_mul_2exp_si(tau_re, tau_re, k_init);
+
+    #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets)) if (!omp_in_parallel() && (n_cosets >= 512 || (init_prec >= 4096 && n_cosets >= 4)))
+    for (slong c = 0; c < n_cosets; c++) {
+        if (fmpq_is_zero(d + c)) {
+            fmpz_zero(e_cur + c);
+            arb_one(m_cur + c);
+            continue;
+        }
+        arb_t d_arb, x_log2, r_re, e_ln2;
+        arb_init(d_arb); arb_init(x_log2); arb_init(r_re); arb_init(e_ln2);
+
+        arb_set_fmpq(d_arb, d + c, init_prec);
+        arb_mul(d_arb, d_arb, tau_re, init_prec);
+        arb_mul(x_log2, d_arb, pi_over_ln2, init_prec);
+        arb_neg(x_log2, x_log2);
+        arf_get_fmpz(e_cur + c, arb_midref(x_log2), ARF_RND_FLOOR);
+
+        arb_mul(r_re, d_arb, pi_val, init_prec);
+        arb_neg(r_re, r_re);
+        arb_mul_fmpz(e_ln2, ln2_val, e_cur + c, init_prec);
+        arb_sub(r_re, r_re, e_ln2, init_prec);
+        arb_exp(m_cur + c, r_re, init_prec);
+        normalize_arb_2exp_internal(e_cur + c, m_cur + c);
+        if (init_prec > exp_prec) {
+            arb_set_round(m_cur + c, m_cur + c, exp_prec);
+            normalize_arb_2exp_internal(e_cur + c, m_cur + c);
+        }
+
+        arb_clear(d_arb); arb_clear(x_log2); arb_clear(r_re); arb_clear(e_ln2);
+    }
+
+    arb_clear(pi_val); arb_clear(ln2_val); arb_clear(pi_over_ln2); arb_clear(tau_re);
+}
+
+void theta_exp_stepper_step_down(
+    fmpz *e_cur,
+    arb_ptr m_cur,
+    slong n_cosets,
+    slong exp_prec)
+{
+    #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets)) if (!omp_in_parallel() && (n_cosets >= 256 || (exp_prec >= 512 && n_cosets >= 4)))
+    for (slong c = 0; c < n_cosets; c++) {
+        if (fmpz_is_zero(e_cur + c) && arb_is_one(m_cur + c)) continue;
+        if (fmpz_is_odd(e_cur + c)) {
+            fmpz_sub_ui(e_cur + c, e_cur + c, 1);
+            arb_mul_2exp_si(m_cur + c, m_cur + c, 1);
+        }
+        fmpz_fdiv_q_2exp(e_cur + c, e_cur + c, 1);
+        arb_sqrt(m_cur + c, m_cur + c, exp_prec);
+        normalize_arb_2exp_internal(e_cur + c, m_cur + c);
+    }
+}
+
+/* Cached-exp real-scale FWHT (ZERO arb_const_pi / arb_exp calls, real arb_inv). */
+static int doubling_fwht_scalar_cached_real(
+    acb_ptr G_out,
+    acb_srcptr g0_in,
+    acb_srcptr gz_in,
+    const fmpz *e0_lv,
+    arb_srcptr m0_lv,
+    const fmpz *ez_lv,
+    arb_srcptr mz_lv,
+    slong s,
+    slong P_fwht,
+    slong prec_out,
+    theta_doubling_stats_t *stats)
+{
+    const slong n_cosets = WORD(1) << s;
+    const int is_shifted = (gz_in != NULL);
+    acb_ptr f0 = _acb_vec_init(n_cosets);
+    acb_ptr fz = is_shifted ? _acb_vec_init(n_cosets) : NULL;
+    arb_ptr inv_m = _arb_vec_init(n_cosets);
+
+    #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets)) if (!omp_in_parallel() && (n_cosets >= 256 || (P_fwht >= 512 && n_cosets >= 4)))
+    for (slong c = 0; c < n_cosets; c++) {
+        arb_t mc; arb_init(mc);
+        arb_set_round(mc, m0_lv + c, P_fwht);
+        acb_mul_arb(f0 + c, g0_in + c, mc, P_fwht);
+        acb_mul_2exp_fmpz(f0 + c, f0 + c, e0_lv + c);
+        if (!is_shifted) {
+            arb_inv(inv_m + c, mc, P_fwht);
+        } else {
+            arb_set_round(mc, mz_lv + c, P_fwht);
+            acb_mul_arb(fz + c, gz_in + c, mc, P_fwht);
+            acb_mul_2exp_fmpz(fz + c, fz + c, ez_lv + c);
+            arb_inv(inv_m + c, mc, P_fwht);
+        }
+        arb_clear(mc);
+    }
+
+    fwht_inplace_acb(f0, n_cosets, P_fwht);
+    if (is_shifted) {
+        fwht_inplace_acb(fz, n_cosets, P_fwht);
+        #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets)) if (!omp_in_parallel() && (n_cosets >= 256 || (P_fwht >= 512 && n_cosets >= 4)))
+        for (slong i = 0; i < n_cosets; i++)
+            acb_mul(fz + i, fz + i, f0 + i, P_fwht);
+        fwht_inplace_acb(fz, n_cosets, P_fwht);
+    } else {
+        #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets)) if (!omp_in_parallel() && (n_cosets >= 256 || (P_fwht >= 512 && n_cosets >= 4)))
+        for (slong i = 0; i < n_cosets; i++)
+            acb_sqr(f0 + i, f0 + i, P_fwht);
+        fwht_inplace_acb(f0, n_cosets, P_fwht);
+    }
+
+    acb_ptr conv = is_shifted ? fz : f0;
+    const fmpz *e_out = is_shifted ? ez_lv : e0_lv;
+    #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets)) if (!omp_in_parallel() && (n_cosets >= 256 || (P_fwht >= 512 && n_cosets >= 4)))
+    for (slong a = 0; a < n_cosets; a++) {
+        fmpz_t neg_e; fmpz_init(neg_e);
+        fmpz_neg(neg_e, e_out + a);
+        acb_mul_2exp_si(conv + a, conv + a, -s);
+        acb_mul_arb(conv + a, conv + a, inv_m + a, P_fwht);
+        acb_mul_2exp_fmpz(conv + a, conv + a, neg_e);
+        acb_set_round(G_out + a, conv + a, prec_out);
+        fmpz_clear(neg_e);
+    }
+
+    _arb_vec_clear(inv_m, n_cosets);
+    _acb_vec_clear(f0, n_cosets);
+    if (is_shifted) _acb_vec_clear(fz, n_cosets);
+    if (stats != NULL) stats->fwht_calls++;
+    return 0;
+}
+
+/* Cached-exp real-scale zero-exp ldexp doubling (ZERO arb_const_pi / arb_exp calls,
+ * real arb_inv, and pair-parallel low-RAM streaming when n_cosets < 2 * max_threads). */
+static int doubling_ldexp_scalar_cached_real(
+    acb_ptr G_out,
+    acb_srcptr g0_in,
+    acb_srcptr gz_in,
+    const fmpq *d0,
+    const fmpq *dz,
+    const fmpz *e0_lv,
+    arb_srcptr m0_lv,
+    const fmpz *ez_lv,
+    arb_srcptr mz_lv,
+    slong s,
+    slong prec,
+    theta_doubling_stats_t *stats)
+{
+    const slong n_cosets = WORD(1) << s;
+    const int is_shifted = (gz_in != NULL);
+    if (is_shifted && (dz == NULL || ez_lv == NULL || mz_lv == NULL)) return -1;
+
+    acb_ptr u0 = _acb_vec_init(n_cosets);
+    arb_ptr inv_m_out = _arb_vec_init(n_cosets);
+    mag_ptr mag_u0 = (mag_ptr)malloc((size_t)n_cosets * sizeof(mag_struct));
+    for (slong i = 0; i < n_cosets; i++) mag_init(mag_u0 + i);
+
+    acb_ptr uz = is_shifted ? _acb_vec_init(n_cosets) : NULL;
+    mag_ptr mag_uz = is_shifted ? (mag_ptr)malloc((size_t)n_cosets * sizeof(mag_struct)) : NULL;
+    if (mag_uz) for (slong i = 0; i < n_cosets; i++) mag_init(mag_uz + i);
+
+    #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets)) if (!omp_in_parallel() && (n_cosets >= 256 || (prec >= 512 && n_cosets >= 4)))
+    for (slong c = 0; c < n_cosets; c++) {
+        arb_t mc; arb_init(mc);
+        arb_set_round(mc, m0_lv + c, prec);
+        acb_mul_arb(u0 + c, g0_in + c, mc, prec);
+        acb_get_mag(mag_u0 + c, u0 + c);
+        if (!is_shifted) {
+            arb_inv(inv_m_out + c, mc, prec);
+        } else {
+            arb_set_round(mc, mz_lv + c, prec);
+            acb_mul_arb(uz + c, gz_in + c, mc, prec);
+            acb_get_mag(mag_uz + c, uz + c);
+            arb_inv(inv_m_out + c, mc, prec);
+        }
+        arb_clear(mc);
+    }
+
+    int gap_err = 0;
+    slong global_max_de = -1000000000L;
+    const slong skip_de_thresh = -(prec + 16);
+
+    int use_pair_par = 0;
+#ifdef _OPENMP
+    if (!omp_in_parallel() && prec >= 4096) {
+        int max_t = omp_get_max_threads();
+        if (max_t > 1 && n_cosets < 2 * max_t)
+            use_pair_par = 1;
+    }
+#endif
+
+    if (use_pair_par) {
+        typedef struct {
+            slong a;
+            slong c;
+            slong ca;
+            int active;
+            int is_diag;
+        } cached_pair_t;
+
+        const slong max_pairs = is_shifted ? (n_cosets * n_cosets) : (n_cosets * (n_cosets + 1) / 2);
+        cached_pair_t *pairs = (cached_pair_t *)malloc((size_t)max_pairs * sizeof(cached_pair_t));
+        fmpz *pair_de = _fmpz_vec_init(max_pairs);
+        fmpq_t gap_chk; fmpq_init(gap_chk);
+        slong n_pairs = 0;
+
+        slong n_active = 0;
+        for (slong a = 0; a < n_cosets; a++) {
+            acb_zero(G_out + a);
+            const fmpz *ea = (is_shifted ? ez_lv : e0_lv) + a;
+            for (slong c = 0; c < n_cosets; c++) {
+                slong ca = c ^ a;
+                if (!is_shifted && c > ca) continue;
+                fmpz_add(pair_de + n_pairs, (is_shifted ? ez_lv : e0_lv) + ca, e0_lv + c);
+                fmpz_sub(pair_de + n_pairs, pair_de + n_pairs, ea);
+                if (fmpz_sgn(pair_de + n_pairs) > 0) {
+                    fmpq_add(gap_chk, (is_shifted ? dz : d0) + ca, d0 + c);
+                    fmpq_sub(gap_chk, gap_chk, (is_shifted ? dz : d0) + a);
+                    if (fmpq_sgn(gap_chk) < 0) gap_err = 1;
+                }
+                if (fmpz_fits_si(pair_de + n_pairs)) {
+                    slong de_si = fmpz_get_si(pair_de + n_pairs);
+                    if (de_si > global_max_de) global_max_de = de_si;
+                }
+                pairs[n_pairs].a = a;
+                pairs[n_pairs].c = c;
+                pairs[n_pairs].ca = ca;
+                pairs[n_pairs].is_diag = (!is_shifted && c == ca);
+                pairs[n_pairs].active = (fmpz_cmp_si(pair_de + n_pairs, skip_de_thresh) >= 0);
+                if (pairs[n_pairs].active) n_active++;
+                n_pairs++;
+            }
+        }
+        fmpq_clear(gap_chk);
+
+#ifdef _OPENMP
+        omp_lock_t *locks = (omp_lock_t *)malloc((size_t)n_cosets * sizeof(omp_lock_t));
+        for (slong a = 0; a < n_cosets; a++) omp_init_lock(&locks[a]);
+#endif
+
+        slong pair_work = (prec < 262144 && n_active > n_cosets) ? n_cosets : n_active;
+        #pragma omp parallel num_threads(dbl_clamp_threads(pair_work))
+        {
+            acb_t prod; acb_init(prod);
+            mag_t tmag; mag_init(tmag);
+
+            #pragma omp for schedule(dynamic, 1)
+            for (slong p = 0; p < n_pairs; p++) {
+                slong a = pairs[p].a;
+                slong c = pairs[p].c;
+                slong ca = pairs[p].ca;
+                if (!pairs[p].active) {
+                    mag_mul(tmag, (is_shifted ? mag_uz : mag_u0) + ca, mag_u0 + c);
+                    if (!is_shifted && !pairs[p].is_diag) mag_mul_2exp_si(tmag, tmag, 1);
+                    mag_mul_2exp_fmpz(tmag, tmag, pair_de + p);
+#ifdef _OPENMP
+                    omp_set_lock(&locks[a]);
+#endif
+                    mag_add(arb_radref(acb_realref(G_out + a)), arb_radref(acb_realref(G_out + a)), tmag);
+                    mag_add(arb_radref(acb_imagref(G_out + a)), arb_radref(acb_imagref(G_out + a)), tmag);
+#ifdef _OPENMP
+                    omp_unset_lock(&locks[a]);
+#endif
+                    continue;
+                }
+                if (pairs[p].is_diag) {
+                    acb_sqr(prod, u0 + c, prec);
+                } else {
+                    acb_mul(prod, (is_shifted ? uz : u0) + ca, u0 + c, prec);
+                    if (!is_shifted) acb_mul_2exp_si(prod, prod, 1);
+                }
+                acb_mul_2exp_fmpz(prod, prod, pair_de + p);
+#ifdef _OPENMP
+                omp_set_lock(&locks[a]);
+#endif
+                acb_add(G_out + a, G_out + a, prod, prec);
+#ifdef _OPENMP
+                omp_unset_lock(&locks[a]);
+#endif
+            }
+
+            mag_clear(tmag);
+            acb_clear(prod);
+        }
+
+#ifdef _OPENMP
+        for (slong a = 0; a < n_cosets; a++) omp_destroy_lock(&locks[a]);
+        free(locks);
+#endif
+
+        #pragma omp parallel for schedule(static) num_threads(dbl_clamp_threads(n_cosets))
+        for (slong a = 0; a < n_cosets; a++) {
+            acb_mul_arb(G_out + a, G_out + a, inv_m_out + a, prec);
+        }
+
+        _fmpz_vec_clear(pair_de, max_pairs);
+        free(pairs);
+    } else {
+        #pragma omp parallel if (!omp_in_parallel() && (n_cosets >= 1024 || (prec >= 4096 && n_cosets >= 8)))
+        {
+            fmpz_t de; fmpz_init(de);
+            acb_t prod, acc; acb_init(prod); acb_init(acc);
+            fmpq_t gap_chk; fmpq_init(gap_chk);
+            mag_t neg_err, tmag; mag_init(neg_err); mag_init(tmag);
+            slong loc_max_de = -1000000000L;
+
+            #pragma omp for schedule(static)
+            for (slong a = 0; a < n_cosets; a++) {
+                acb_zero(acc);
+                mag_zero(neg_err);
+                const fmpz *ea = (is_shifted ? ez_lv : e0_lv) + a;
+                for (slong c = 0; c < n_cosets; c++) {
+                    slong ca = c ^ a;
+                    if (!is_shifted && c > ca) continue;
+                    fmpz_add(de, (is_shifted ? ez_lv : e0_lv) + ca, e0_lv + c);
+                    fmpz_sub(de, de, ea);
+                    if (fmpz_sgn(de) > 0) {
+                        fmpq_add(gap_chk, (is_shifted ? dz : d0) + ca, d0 + c);
+                        fmpq_sub(gap_chk, gap_chk, (is_shifted ? dz : d0) + a);
+                        if (fmpq_sgn(gap_chk) < 0) {
+                            #pragma omp atomic write
+                            gap_err = 1;
+                        }
+                    }
+                    if (fmpz_fits_si(de)) {
+                        slong de_si = fmpz_get_si(de);
+                        if (de_si > loc_max_de) loc_max_de = de_si;
+                    }
+                    if (fmpz_cmp_si(de, skip_de_thresh) < 0) {
+                        mag_mul(tmag, (is_shifted ? mag_uz : mag_u0) + ca, mag_u0 + c);
+                        if (!is_shifted && c != ca) mag_mul_2exp_si(tmag, tmag, 1);
+                        mag_mul_2exp_fmpz(tmag, tmag, de);
+                        mag_add(neg_err, neg_err, tmag);
+                        continue;
+                    }
+                    if (!is_shifted && c == ca) {
+                        acb_sqr(prod, u0 + c, prec);
+                    } else {
+                        acb_mul(prod, (is_shifted ? uz : u0) + ca, u0 + c, prec);
+                        if (!is_shifted) acb_mul_2exp_si(prod, prod, 1);
+                    }
+                    acb_mul_2exp_fmpz(prod, prod, de);
+                    acb_add(acc, acc, prod, prec);
+                }
+                if (!mag_is_zero(neg_err)) {
+                    mag_add(arb_radref(acb_realref(acc)), arb_radref(acb_realref(acc)), neg_err);
+                    mag_add(arb_radref(acb_imagref(acc)), arb_radref(acb_imagref(acc)), neg_err);
+                }
+                acb_mul_arb(G_out + a, acc, inv_m_out + a, prec);
+            }
+
+            #pragma omp critical(cached_ldexp_reduce)
+            {
+                if (loc_max_de > global_max_de) global_max_de = loc_max_de;
+            }
+            mag_clear(neg_err); mag_clear(tmag);
+            fmpz_clear(de); acb_clear(prod); acb_clear(acc); fmpq_clear(gap_chk);
+        }
+    }
+
+    for (slong i = 0; i < n_cosets; i++) mag_clear(mag_u0 + i);
+    free(mag_u0);
+    _acb_vec_clear(u0, n_cosets);
+    _arb_vec_clear(inv_m_out, n_cosets);
+    if (is_shifted) {
+        for (slong i = 0; i < n_cosets; i++) mag_clear(mag_uz + i);
+        free(mag_uz);
+        _acb_vec_clear(uz, n_cosets);
+    }
+
+    if (stats != NULL) {
+        stats->ldexp_calls++;
+        if (stats->ldexp_calls == 1 || global_max_de > stats->max_delta_exp)
+            stats->max_delta_exp = global_max_de;
+    }
+    return gap_err ? -3 : 0;
+}
+
+/* Cached-exp real-scale Tropical-Slack Sparse doubling for s >= 5 (ZERO arb_exp / arb_const_pi). */
+static int doubling_tropical_sparse_scalar_cached_real(
+    acb_ptr G_out,
+    acb_srcptr g0_in,
+    acb_srcptr gz_in,
+    const fmpq *d0,
+    const fmpq *dz,
+    const fmpq *gap_per_coset,
+    const fmpz *e0_lv,
+    arb_srcptr m0_lv,
+    const fmpz *ez_lv,
+    arb_srcptr mz_lv,
+    const acb_t tau_c,
+    slong s,
+    slong prec,
+    theta_doubling_stats_t *stats)
+{
+    const slong n_cosets = WORD(1) << s;
+    const int is_shifted = (gz_in != NULL);
+    if (is_shifted && (dz == NULL || ez_lv == NULL || mz_lv == NULL)) return -1;
+
+    double *d0_lb = (double *)malloc((size_t)n_cosets * sizeof(double));
+    double *d0_ub = (double *)malloc((size_t)n_cosets * sizeof(double));
+    double *dz_lb = is_shifted ? (double *)malloc((size_t)n_cosets * sizeof(double)) : NULL;
+    double *dz_ub = is_shifted ? (double *)malloc((size_t)n_cosets * sizeof(double)) : NULL;
+    double *gap_lb = (gap_per_coset != NULL) ? (double *)malloc((size_t)n_cosets * sizeof(double)) : NULL;
+    d_sort_key_t *keys = (d_sort_key_t *)malloc((size_t)n_cosets * sizeof(d_sort_key_t));
+
+    arb_t da_tmp; arf_t lb_a, ub_a;
+    arb_init(da_tmp); arf_init(lb_a); arf_init(ub_a);
+    double d_max_ub = 0.0;
+    for (slong c = 0; c < n_cosets; c++) {
+        arb_set_fmpq(da_tmp, d0 + c, 64);
+        arb_get_lbound_arf(lb_a, da_tmp, 64);
+        arb_get_ubound_arf(ub_a, da_tmp, 64);
+        d0_lb[c] = arf_get_d(lb_a, ARF_RND_DOWN);
+        d0_ub[c] = arf_get_d(ub_a, ARF_RND_UP);
+        if (d0_ub[c] > d_max_ub) d_max_ub = d0_ub[c];
+        keys[c].d_approx = d0_lb[c];
+        keys[c].idx = c;
+        if (is_shifted) {
+            arb_set_fmpq(da_tmp, dz + c, 64);
+            arb_get_lbound_arf(lb_a, da_tmp, 64);
+            arb_get_ubound_arf(ub_a, da_tmp, 64);
+            dz_lb[c] = arf_get_d(lb_a, ARF_RND_DOWN);
+            dz_ub[c] = arf_get_d(ub_a, ARF_RND_UP);
+            if (dz_ub[c] > d_max_ub) d_max_ub = dz_ub[c];
+        }
+        if (gap_lb != NULL) {
+            arb_set_fmpq(da_tmp, gap_per_coset + c, 64);
+            arb_get_lbound_arf(lb_a, da_tmp, 64);
+            gap_lb[c] = arf_get_d(lb_a, ARF_RND_DOWN);
+        }
+    }
+    arb_get_lbound_arf(lb_a, acb_realref(tau_c), 64);
+    double tau_re_lb = arf_get_d(lb_a, ARF_RND_DOWN);
+    arb_clear(da_tmp); arf_clear(lb_a); arf_clear(ub_a);
+
+    if (!(d_max_ub > 0.0 && d_max_ub < 1e12 && isfinite(d_max_ub) && tau_re_lb > 0.0 && isfinite(tau_re_lb))) {
+        free(d0_lb); free(d0_ub); free(keys);
+        if (dz_lb) free(dz_lb);
+        if (dz_ub) free(dz_ub);
+        if (gap_lb) free(gap_lb);
+        return doubling_ldexp_scalar_cached_real(
+            G_out, g0_in, gz_in, d0, dz, e0_lv, m0_lv, ez_lv, mz_lv, s, prec, stats);
+    }
+
+    qsort(keys, (size_t)n_cosets, sizeof(d_sort_key_t), cmp_d_sort_key);
+    slong *ord0 = (slong *)malloc((size_t)n_cosets * sizeof(slong));
+    slong *rank0 = (slong *)malloc((size_t)n_cosets * sizeof(slong));
+    for (slong i = 0; i < n_cosets; i++) {
+        ord0[i] = keys[i].idx;
+        rank0[keys[i].idx] = i;
+    }
+    free(keys);
+
+    acb_ptr u0 = _acb_vec_init(n_cosets);
+    arb_ptr inv_m_out = _arb_vec_init(n_cosets);
+    mag_ptr mag_g0 = _mag_vec_init(n_cosets);
+    acb_ptr uz = is_shifted ? _acb_vec_init(n_cosets) : NULL;
+    mag_ptr mag_gz = is_shifted ? _mag_vec_init(n_cosets) : NULL;
+
+    #pragma omp parallel for schedule(static) if (!omp_in_parallel() && (n_cosets >= 256 || (prec >= 512 && n_cosets >= 8)))
+    for (slong c = 0; c < n_cosets; c++) {
+        arb_t mc; arb_init(mc);
+        arb_set_round(mc, m0_lv + c, prec);
+        acb_mul_arb(u0 + c, g0_in + c, mc, prec);
+        acb_get_mag(mag_g0 + c, g0_in + c);
+        if (!is_shifted) {
+            arb_inv(inv_m_out + c, mc, prec);
+        } else {
+            arb_set_round(mc, mz_lv + c, prec);
+            acb_mul_arb(uz + c, gz_in + c, mc, prec);
+            acb_get_mag(mag_gz + c, gz_in + c);
+            arb_inv(inv_m_out + c, mc, prec);
+        }
+        arb_clear(mc);
+    }
+
+    const slong shift_bits = prec + s + 20;
+    mag_ptr suf_mag_g0 = _mag_vec_init(n_cosets);
+    mag_t max_mag_gz, max_pair_tail, cs_gap_tail, mg0_max, m_sq, m_cs_sum;
+    mag_init(max_mag_gz); mag_init(max_pair_tail); mag_init(cs_gap_tail);
+    mag_init(mg0_max); mag_init(m_sq); mag_init(m_cs_sum);
+    mag_zero(max_mag_gz); mag_zero(mg0_max); mag_zero(m_cs_sum);
+
+    mag_set(suf_mag_g0 + (n_cosets - 1), mag_g0 + ord0[n_cosets - 1]);
+    mag_max(mg0_max, mg0_max, mag_g0 + ord0[n_cosets - 1]);
+    for (slong i = n_cosets - 2; i >= 0; i--) {
+        const mag_struct *cur_m = mag_g0 + ord0[i];
+        mag_add(suf_mag_g0 + i, suf_mag_g0 + (i + 1), cur_m);
+        mag_max(mg0_max, mg0_max, cur_m);
+    }
+    if (is_shifted) {
+        for (slong c = 0; c < n_cosets; c++) {
+            mag_max(max_mag_gz, max_mag_gz, mag_gz + c);
+            if (c >= 1) mag_add(m_cs_sum, m_cs_sum, mag_g0 + c);
+        }
+        mag_mul(max_pair_tail, mg0_max, max_mag_gz);
+        mag_mul(cs_gap_tail, max_mag_gz, m_cs_sum);
+    } else {
+        for (slong c = 1; c < n_cosets; c++) {
+            mag_mul(m_sq, mag_g0 + c, mag_g0 + c);
+            mag_add(m_cs_sum, m_cs_sum, m_sq);
+        }
+        mag_mul(max_pair_tail, mg0_max, mg0_max);
+        mag_set(cs_gap_tail, m_cs_sum);
+    }
+    mag_mul_2exp_si(max_pair_tail, max_pair_tail, -shift_bits);
+    mag_mul_2exp_si(cs_gap_tail, cs_gap_tail, -shift_bits);
+    mag_clear(mg0_max); mag_clear(m_sq); mag_clear(m_cs_sum);
+
+    double eps_q = 0.0;
+    {
+        /* Pure-Arb certified sparse cutoff eps_q (same strict rounding-cushion verification) */
+        arb_t pi_c, ln2_c, req_c, denom_c, eps_a, cush_a, eff_a, lhs_c, rhs_c;
+        arf_t ub_e;
+        arb_init(pi_c); arb_init(ln2_c); arb_init(req_c); arb_init(denom_c);
+        arb_init(eps_a); arb_init(cush_a); arb_init(eff_a); arb_init(lhs_c); arb_init(rhs_c);
+        arf_init(ub_e);
+        arb_const_pi(pi_c, 96);
+        arb_const_log2(ln2_c, 96);
+        arb_mul_si(rhs_c, ln2_c, shift_bits, 96);
+        arb_mul_si(req_c, ln2_c, shift_bits + 2, 96);
+        arb_mul(denom_c, pi_c, acb_realref(tau_c), 96);
+        arb_div(eps_a, req_c, denom_c, 96);
+        arb_set_d(cush_a, 3.0 * d_max_ub);
+        arb_add(cush_a, cush_a, eps_a, 96);
+        arb_mul_2exp_si(cush_a, cush_a, -44);
+        arb_add(eps_a, eps_a, cush_a, 96);
+        arb_get_ubound_arf(ub_e, eps_a, 96);
+        eps_q = arf_get_d(ub_e, ARF_RND_UP);
+        int eq_ok = (isfinite(eps_q) && eps_q > 0.0);
+        if (eq_ok) {
+            arb_set_d(eps_a, eps_q);
+            arb_set_d(cush_a, 3.0 * d_max_ub + eps_q);
+            arb_mul_2exp_si(cush_a, cush_a, -45);
+            arb_sub(eff_a, eps_a, cush_a, 96);
+            arb_mul(lhs_c, denom_c, eff_a, 96);
+            if (!arb_gt(lhs_c, rhs_c)) eq_ok = 0;
+        }
+        arf_clear(ub_e);
+        arb_clear(pi_c); arb_clear(ln2_c); arb_clear(req_c); arb_clear(denom_c);
+        arb_clear(eps_a); arb_clear(cush_a); arb_clear(eff_a); arb_clear(lhs_c); arb_clear(rhs_c);
+        if (!eq_ok) {
+            free(d0_lb); free(d0_ub);
+            if (dz_lb) free(dz_lb);
+            if (dz_ub) free(dz_ub);
+            if (gap_lb) free(gap_lb);
+            free(ord0); free(rank0);
+            _mag_vec_clear(mag_g0, n_cosets); if (mag_gz) _mag_vec_clear(mag_gz, n_cosets);
+            _mag_vec_clear(suf_mag_g0, n_cosets);
+            mag_clear(max_mag_gz); mag_clear(max_pair_tail); mag_clear(cs_gap_tail);
+            _acb_vec_clear(u0, n_cosets); if (uz) _acb_vec_clear(uz, n_cosets);
+            _arb_vec_clear(inv_m_out, n_cosets);
+            return -4;
+        }
+    }
+
+    int gap_err = 0;
+    slong global_max_de = -1000000000L;
+
+    #pragma omp parallel if (!omp_in_parallel() && (n_cosets >= 512 || (prec >= 4096 && n_cosets >= 8)))
+    {
+        fmpz_t de; fmpz_init(de);
+        acb_t prod, acc; acb_init(prod); acb_init(acc);
+        fmpq_t gap_chk; fmpq_init(gap_chk);
+        mag_t neg_err, tmag; mag_init(neg_err); mag_init(tmag);
+        slong loc_max_de = -1000000000L;
+
+        #pragma omp for schedule(dynamic, 4)
+        for (slong a = 0; a < n_cosets; a++) {
+            const double half_gap_a = (gap_lb != NULL) ? (0.5 * gap_lb[a]) : 0.0;
+            if (half_gap_a > eps_q) {
+                if (!is_shifted) {
+                    if (a == 0) acb_sqr(G_out + 0, g0_in + 0, prec);
+                    else {
+                        acb_mul(G_out + a, g0_in + 0, g0_in + a, prec);
+                        acb_mul_2exp_si(G_out + a, G_out + a, 1);
+                    }
+                } else {
+                    acb_mul(G_out + a, gz_in + a, g0_in + 0, prec);
+                }
+                mag_add(arb_radref(acb_realref(G_out + a)), arb_radref(acb_realref(G_out + a)), cs_gap_tail);
+                mag_add(arb_radref(acb_imagref(G_out + a)), arb_radref(acb_imagref(G_out + a)), cs_gap_tail);
+                continue;
+            }
+
+            acb_zero(acc);
+            mag_zero(neg_err);
+            const fmpz *ea = (is_shifted ? ez_lv : e0_lv) + a;
+            ulong skipped_cnt = 0;
+
+            if (!is_shifted) {
+                double half_thresh = 0.5 * (d0_ub[a] + eps_q) * (1.0 + 1e-11);
+                slong k_half = lower_bound_d0(d0_lb, ord0, n_cosets, half_thresh);
+                if (k_half < n_cosets) {
+                    mag_mul(tmag, suf_mag_g0 + k_half, suf_mag_g0 + k_half);
+                    mag_mul_2exp_si(tmag, tmag, -shift_bits);
+                    mag_add(neg_err, neg_err, tmag);
+                }
+                const double da_ub = d0_ub[a];
+                for (slong i = 0; i < k_half; i++) {
+                    slong c = ord0[i];
+                    slong ca = c ^ a;
+                    slong r_ca = rank0[ca];
+                    if (r_ca < k_half && c > ca) continue;
+                    if ((d0_lb[c] + d0_lb[ca]) - da_ub > eps_q) {
+                        skipped_cnt += (c == ca) ? 1UL : 2UL;
+                        continue;
+                    }
+                    fmpz_add(de, e0_lv + c, e0_lv + ca);
+                    fmpz_sub(de, de, ea);
+                    if (fmpz_sgn(de) > 0) {
+                        fmpq_add(gap_chk, d0 + c, d0 + ca);
+                        fmpq_sub(gap_chk, gap_chk, d0 + a);
+                        if (fmpq_sgn(gap_chk) < 0) {
+                            #pragma omp atomic write
+                            gap_err = 1;
+                        }
+                    }
+                    if (fmpz_fits_si(de)) {
+                        slong de_si = fmpz_get_si(de);
+                        if (de_si > loc_max_de) loc_max_de = de_si;
+                    }
+                    if (c == ca) acb_sqr(prod, u0 + c, prec);
+                    else {
+                        acb_mul(prod, u0 + c, u0 + ca, prec);
+                        acb_mul_2exp_si(prod, prod, 1);
+                    }
+                    acb_mul_2exp_fmpz(prod, prod, de);
+                    acb_add(acc, acc, prod, prec);
+                }
+                if (skipped_cnt > 0) {
+                    mag_mul_ui(tmag, max_pair_tail, skipped_cnt);
+                    mag_add(neg_err, neg_err, tmag);
+                }
+                acb_mul_arb(G_out + a, acc, inv_m_out + a, prec);
+                if (!mag_is_zero(neg_err)) {
+                    mag_add(arb_radref(acb_realref(G_out + a)), arb_radref(acb_realref(G_out + a)), neg_err);
+                    mag_add(arb_radref(acb_imagref(G_out + a)), arb_radref(acb_imagref(G_out + a)), neg_err);
+                }
+            } else {
+                double full_thresh = (dz_ub[a] + eps_q) * (1.0 + 1e-11);
+                slong k_full = lower_bound_d0(d0_lb, ord0, n_cosets, full_thresh);
+                if (k_full < n_cosets) {
+                    mag_mul(tmag, suf_mag_g0 + k_full, max_mag_gz);
+                    mag_mul_2exp_si(tmag, tmag, -shift_bits);
+                    mag_add(neg_err, neg_err, tmag);
+                }
+                const double dza_ub = dz_ub[a];
+                for (slong i = 0; i < k_full; i++) {
+                    slong c = ord0[i];
+                    slong ca = c ^ a;
+                    if ((dz_lb[ca] + d0_lb[c]) - dza_ub > eps_q) {
+                        skipped_cnt++;
+                        continue;
+                    }
+                    fmpz_add(de, ez_lv + ca, e0_lv + c);
+                    fmpz_sub(de, de, ea);
+                    if (fmpz_sgn(de) > 0) {
+                        fmpq_add(gap_chk, dz + ca, d0 + c);
+                        fmpq_sub(gap_chk, gap_chk, dz + a);
+                        if (fmpq_sgn(gap_chk) < 0) {
+                            #pragma omp atomic write
+                            gap_err = 1;
+                        }
+                    }
+                    if (fmpz_fits_si(de)) {
+                        slong de_si = fmpz_get_si(de);
+                        if (de_si > loc_max_de) loc_max_de = de_si;
+                    }
+                    acb_mul(prod, uz + ca, u0 + c, prec);
+                    acb_mul_2exp_fmpz(prod, prod, de);
+                    acb_add(acc, acc, prod, prec);
+                }
+                if (skipped_cnt > 0) {
+                    mag_mul_ui(tmag, max_pair_tail, skipped_cnt);
+                    mag_add(neg_err, neg_err, tmag);
+                }
+                acb_mul_arb(G_out + a, acc, inv_m_out + a, prec);
+                if (!mag_is_zero(neg_err)) {
+                    mag_add(arb_radref(acb_realref(G_out + a)), arb_radref(acb_realref(G_out + a)), neg_err);
+                    mag_add(arb_radref(acb_imagref(G_out + a)), arb_radref(acb_imagref(G_out + a)), neg_err);
+                }
+            }
+        }
+
+        #pragma omp critical(cached_sparse_reduce)
+        {
+            if (loc_max_de > global_max_de) global_max_de = loc_max_de;
+        }
+        mag_clear(neg_err); mag_clear(tmag);
+        fmpz_clear(de); acb_clear(prod); acb_clear(acc); fmpq_clear(gap_chk);
+    }
+
+    mag_clear(max_mag_gz); mag_clear(max_pair_tail); mag_clear(cs_gap_tail);
+    _mag_vec_clear(mag_g0, n_cosets);
+    _mag_vec_clear(suf_mag_g0, n_cosets);
+    _acb_vec_clear(u0, n_cosets);
+    _arb_vec_clear(inv_m_out, n_cosets);
+    if (is_shifted) {
+        _mag_vec_clear(mag_gz, n_cosets);
+        _acb_vec_clear(uz, n_cosets);
+        free(dz_lb); free(dz_ub);
+    }
+    if (gap_lb) free(gap_lb);
+    free(d0_lb); free(d0_ub); free(ord0); free(rank0);
+
+    if (stats != NULL) {
+        stats->ldexp_calls++;
+        if (stats->ldexp_calls == 1 || global_max_de > stats->max_delta_exp)
+            stats->max_delta_exp = global_max_de;
+    }
+    return gap_err ? -3 : 0;
+}
+
+int theta_doubling_step_scalar_cached_exp(
+    acb_ptr G_out,
+    acb_srcptr g0_in,
+    acb_srcptr gz_in,
+    const fmpq *d0,
+    const fmpq *dz,
+    const fmpq_t d_max,
+    const fmpq_t gap,
+    const fmpq *gap_per_coset,
+    const fmpz *e0_lv,
+    arb_srcptr m0_lv,
+    const fmpz *ez_lv,
+    arb_srcptr mz_lv,
+    slong exp_prec,
+    const acb_t tau_c_scalar,
+    slong s,
+    slong prec,
+    slong L_bits,
+    slong B_bits,
+    int allow_fwht,
+    theta_doubling_stats_t *stats)
+{
+    const slong n_cosets = WORD(1) << s;
+
+    /* Tier 0: Certified Global Parallelogram-Gap O(2^s) Collapse */
+    if (gap != NULL && fmpq_sgn(gap) > 0) {
+        if (theta_doubling_gap_collapse_batch(
+                G_out, g0_in, gz_in, gap, tau_c_scalar, s, 1, prec, stats) == 0) {
+            return 0;
+        }
+    }
+
+    /* Tier 2a: Cached-exp Exact FWHT (ZERO arb_exp when P_fwht + 16 <= exp_prec) */
+    if (allow_fwht && d_max != NULL) {
+        slong P_fwht = 0;
+        if (theta_doubling_should_use_fwht(
+                &P_fwht, s, prec, acb_realref(tau_c_scalar), d_max, L_bits, B_bits, 1)) {
+            mag_t mx_rad, r_re, r_im, lim_rad, test_rad;
+            mag_init(mx_rad); mag_init(r_re); mag_init(r_im); mag_init(lim_rad); mag_init(test_rad);
+            mag_zero(mx_rad);
+            for (slong i = 0; i < n_cosets; i++) {
+                mag_set(r_re, arb_radref(acb_realref(g0_in + i)));
+                mag_set(r_im, arb_radref(acb_imagref(g0_in + i)));
+                mag_max(r_re, r_re, r_im);
+                mag_max(mx_rad, mx_rad, r_re);
+                if (gz_in != NULL) {
+                    mag_set(r_re, arb_radref(acb_realref(gz_in + i)));
+                    mag_set(r_im, arb_radref(acb_imagref(gz_in + i)));
+                    mag_max(r_re, r_re, r_im);
+                    mag_max(mx_rad, mx_rad, r_re);
+                }
+            }
+            slong safe_bits = (B_bits > 0 && B_bits + 48 < prec - 16) ? (B_bits + 48) : (prec - 16);
+            if (safe_bits < 32) safe_bits = 32;
+            mag_set_ui_2exp_si(lim_rad, 1, -safe_bits);
+            mag_mul_2exp_si(test_rad, mx_rad, P_fwht - prec);
+            int rad_ok = (mag_cmp(test_rad, lim_rad) <= 0);
+            mag_clear(mx_rad); mag_clear(r_re); mag_clear(r_im); mag_clear(lim_rad); mag_clear(test_rad);
+
+            if (rad_ok) {
+                if (P_fwht + 16 <= exp_prec) {
+                    return doubling_fwht_scalar_cached_real(
+                        G_out, g0_in, gz_in, e0_lv, m0_lv, ez_lv, mz_lv, s, P_fwht, prec, stats);
+                }
+                /* For s >= 5, uncached FWHT can still beat O(4^s) when n_cosets >> arb_exp factor */
+                if (s >= 5 && 20.0 * mul_cost_bits((double)P_fwht) < (double)n_cosets * mul_cost_bits((double)prec)) {
+                    return theta_doubling_fwht_batch(
+                        G_out, g0_in, gz_in, d0, dz, tau_c_scalar, s, 1, P_fwht, prec, stats);
+                }
+            }
+        }
+    }
+
+    /* Tier 3: Cached-exp Tropical-Slack Sparse for s >= 5 (ZERO arb_exp / arb_const_pi) */
+    if (s >= 5) {
+        return doubling_tropical_sparse_scalar_cached_real(
+            G_out, g0_in, gz_in, d0, dz, gap_per_coset,
+            e0_lv, m0_lv, ez_lv, mz_lv, tau_c_scalar, s, prec, stats);
+    }
+
+    /* Tier 4: Cached-exp zero-exp ldexp with pair-parallel low-RAM streaming */
+    return doubling_ldexp_scalar_cached_real(
+        G_out, g0_in, gz_in, d0, dz, e0_lv, m0_lv, ez_lv, mz_lv, s, prec, stats);
 }

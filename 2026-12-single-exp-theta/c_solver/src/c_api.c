@@ -30,9 +30,22 @@ static void jb_init(json_buf_t *jb, size_t cap)
 static void jb_reserve(json_buf_t *jb, size_t extra)
 {
     if (jb->oom) return;
-    if (jb->len + extra + 1 <= jb->cap) return;
-    size_t ncap = jb->cap * 2;
-    while (ncap < jb->len + extra + 1) ncap *= 2;
+    if (extra > SIZE_MAX - 1 || jb->len > SIZE_MAX - 1 - extra) {
+        free(jb->buf);
+        jb->buf = NULL;
+        jb->oom = 1;
+        return;
+    }
+    size_t need = jb->len + extra + 1;
+    if (need <= jb->cap) return;
+    size_t ncap = jb->cap;
+    while (ncap < need) {
+        if (ncap > SIZE_MAX / 2) {
+            ncap = need;
+            break;
+        }
+        ncap *= 2;
+    }
     char *nb = (char *)realloc(jb->buf, ncap);
     if (!nb) {
         free(jb->buf);
@@ -74,16 +87,26 @@ static void jb_append_printf(json_buf_t *jb, const char *fmt, ...)
     va_end(ap2);
 }
 
+static double jb_safe_json_double(double v)
+{
+    return isfinite(v) ? v : 0.0;
+}
+
 static void jb_append_escaped_str(json_buf_t *jb, const char *s)
 {
     jb_append_raw(jb, "\"");
     if (s) {
         for (const char *p = s; *p; p++) {
-            if (*p == '"' || *p == '\\') {
-                char esc[3] = {'\\', *p, '\0'};
+            unsigned char ch = (unsigned char)*p;
+            if (ch == '"' || ch == '\\') {
+                char esc[3] = {'\\', (char)ch, '\0'};
                 jb_append_raw(jb, esc);
-            } else if ((unsigned char)*p >= 0x20) {
-                char c[2] = {*p, '\0'};
+            } else if (ch < 0x20) {
+                char esc[7];
+                snprintf(esc, sizeof(esc), "\\u%04x", (unsigned int)ch);
+                jb_append_raw(jb, esc);
+            } else {
+                char c[2] = {(char)ch, '\0'};
                 jb_append_raw(jb, c);
             }
         }
@@ -118,8 +141,32 @@ static int parse_fmpq_str(fmpq_t out, const char *s)
 {
     if (!s || !*s) return -1;
     if (fmpq_set_str(out, s, 10) != 0) return -1;
+    if (fmpz_is_zero(fmpq_denref(out))) {
+        fmpq_zero(out);
+        return -1;
+    }
     fmpq_canonicalise(out);
+    if (fmpz_sgn(fmpq_denref(out)) <= 0) {
+        fmpq_zero(out);
+        return -1;
+    }
     return 0;
+}
+
+static int valid_theta_mode(int mode)
+{
+    switch (mode) {
+    case THETA_MODE_ADAPTIVE_CERT:
+    case THETA_MODE_STRICT_DAG:
+    case THETA_MODE_DIRECT_TIEFREE:
+    case THETA_MODE_STREAM_PC:
+    case THETA_MODE_CIRCLE_FFT:
+    case THETA_MODE_CIRCLE_FFT_DIRECT:
+    case THETA_MODE_AUX_SHIFT:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 char *theta_ffi_eval_json(
@@ -135,8 +182,17 @@ char *theta_ffi_eval_json(
     uint64_t seed,
     slong digits)
 {
-    if (s < 1 || s > 20 || B < 1 || !X_flat || !Y_flat)
-        return make_error_json(-1, "invalid arguments (require 1 <= s <= 20, B >= 1, non-NULL X/Y)");
+    const slong max_s = all_chars ? THETA_MAX_ALL_CHARS_RANK : 20;
+    if (s < 1 || s > max_s || B < 1 || B > THETA_MAX_PREC_BITS || !X_flat || !Y_flat)
+        return make_error_json(-1, "invalid arguments (check s, B, non-NULL X/Y)");
+    if ((u_vec == NULL) != (w_vec == NULL))
+        return make_error_json(-1, "provide both u_vec and w_vec, or neither");
+    if (!valid_theta_mode(mode))
+        return make_error_json(-1, "unsupported or invalid solver mode");
+    if (num_threads < 0 || num_threads > THETA_MAX_THREADS)
+        return make_error_json(-1, "invalid num_threads");
+    if (digits < 0 || digits > THETA_MAX_PREC_BITS)
+        return make_error_json(-1, "invalid digits");
 
     const int shifted = (u_vec != NULL && w_vec != NULL);
     theta_input_t in;
@@ -195,8 +251,12 @@ char *theta_ffi_eval_json(
             (int)out.diag.mode_used, out.diag.trials, out.diag.M_nodes,
             out.diag.max_J_seed, out.diag.max_J_hi, out.diag.P_sign_used, out.diag.P_hi_used,
             out.diag.stage1_buf_bytes, out.diag.stage1_arc_evals,
-            out.diag.max_out_log2_rad_g, out.diag.max_out_log2_rad_tilde,
-            out.diag.time_stage0_ms, out.diag.time_stage1_ms, out.diag.time_stage2_ms, out.diag.time_total_ms);
+            jb_safe_json_double(out.diag.max_out_log2_rad_g),
+            jb_safe_json_double(out.diag.max_out_log2_rad_tilde),
+            jb_safe_json_double(out.diag.time_stage0_ms),
+            jb_safe_json_double(out.diag.time_stage1_ms),
+            jb_safe_json_double(out.diag.time_stage2_ms),
+            jb_safe_json_double(out.diag.time_total_ms));
 
         for (slong i = 0; i < out.n_all; i++) {
             if (i > 0) jb_append_raw(&jb, ",");
@@ -233,8 +293,12 @@ char *theta_ffi_eval_json(
             (int)out.diag.mode_used, out.diag.trials, out.diag.M_nodes,
             out.diag.max_J_seed, out.diag.max_J_hi, out.diag.P_sign_used, out.diag.P_hi_used,
             out.diag.stage1_buf_bytes, out.diag.stage1_arc_evals,
-            out.diag.max_out_log2_rad_g, out.diag.max_out_log2_rad_tilde,
-            out.diag.time_stage0_ms, out.diag.time_stage1_ms, out.diag.time_stage2_ms, out.diag.time_total_ms);
+            jb_safe_json_double(out.diag.max_out_log2_rad_g),
+            jb_safe_json_double(out.diag.max_out_log2_rad_tilde),
+            jb_safe_json_double(out.diag.time_stage0_ms),
+            jb_safe_json_double(out.diag.time_stage1_ms),
+            jb_safe_json_double(out.diag.time_stage2_ms),
+            jb_safe_json_double(out.diag.time_total_ms));
 
         for (slong i = 0; i < out.n_cosets; i++) {
             if (i > 0) jb_append_raw(&jb, ",");

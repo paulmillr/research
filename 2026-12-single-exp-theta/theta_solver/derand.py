@@ -121,48 +121,114 @@ def build_kronecker_delta_y_dec(s: int, Q_int: int, eps_scale_dec: Decimal, off_
     return DY, len(pairs)
 
 
-def decimal_voronoi_and_gap_cert(Y_dec, Y_float_ref):
+def _cholesky_upper_d(A_dec):
+    """Exact high-precision Decimal upper Cholesky factor U with U^T U = A_dec."""
+    n = len(A_dec)
+    U = [[Decimal(0)] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i, n):
+            acc = A_dec[i][j] - sum(U[k][i] * U[k][j] for k in range(i))
+            if i == j:
+                if acc <= Decimal(0):
+                    raise ValueError(f"Non-SPD Decimal matrix at pivot {i}: {acc}")
+                U[i][i] = acc.sqrt()
+            else:
+                U[i][j] = acc / U[i][i]
+    return U
+
+
+def decimal_voronoi_and_gap_cert(Y_dec, Y_float_ref=None):
     """Exact high-precision Decimal VR(L_{Y_dec}) + Thm 4.2 gap certification + brute-force verification."""
     s = len(Y_dec)
     N2 = 1 << s
-    U = _cholesky_upper_f(Y_float_ref)
-    D_min_f, _, lam1_f = coset_min_and_lam1_f(Y_float_ref)
-    R2_cov = sum(U[i][i] ** 2 for i in range(s)) + 4.0 * lam1_f + 1.0
-    R2_search = max(R2_cov, max(D_min_f) + 8.5 * lam1_f + 1.0)
-    best_norm = [None] * N2
-    best_vecs = [[] for _ in range(N2)]
-    all_vecs_by_a = [[] for _ in range(N2)]
-    cur = [0] * s
+    try:
+        if Y_float_ref is None:
+            raise ValueError("use decimal path")
+        U_f = _cholesky_upper_f(Y_float_ref)
+        D_min_f, _, lam1_f = coset_min_and_lam1_f(Y_float_ref)
+        use_dec_enum = False
+    except ValueError:
+        use_dec_enum = True
 
-    def rec(i, acc_f):
-        if i < 0:
-            v = tuple(cur)
-            mask = 0
-            for k in range(s):
-                if v[k] & 1:
-                    mask |= (1 << k)
-            if acc_f > D_min_f[mask] + 8.5 * lam1_f + 0.5:
+    if not use_dec_enum:
+        U = U_f
+        R2_cov = sum(U[i][i] ** 2 for i in range(s)) + 4.0 * lam1_f + 1.0
+        R2_search = max(R2_cov, max(D_min_f) + 8.5 * lam1_f + 1.0)
+        best_norm = [None] * N2
+        best_vecs = [[] for _ in range(N2)]
+        all_vecs_by_a = [[] for _ in range(N2)]
+        cur = [0] * s
+
+        def rec(i, acc_f):
+            if i < 0:
+                v = tuple(cur)
+                mask = 0
+                for k in range(s):
+                    if v[k] & 1:
+                        mask |= (1 << k)
+                if acc_f > D_min_f[mask] + 8.5 * lam1_f + 0.5:
+                    return
+                qd = _quad_int_d(Y_dec, v)
+                all_vecs_by_a[mask].append((v, qd))
+                if best_norm[mask] is None or qd < best_norm[mask]:
+                    best_norm[mask] = qd
+                    best_vecs[mask] = [v]
+                elif qd == best_norm[mask]:
+                    best_vecs[mask].append(v)
                 return
-            qd = _quad_int_d(Y_dec, v)
-            all_vecs_by_a[mask].append((v, qd))
-            if best_norm[mask] is None or qd < best_norm[mask]:
-                best_norm[mask] = qd
-                best_vecs[mask] = [v]
-            elif qd == best_norm[mask]:
-                best_vecs[mask].append(v)
-            return
-        sh = sum(U[i][j] * cur[j] for j in range(i + 1, s))
-        rem = R2_search - acc_f
-        if rem < 0.0:
-            return
-        rad = math.sqrt(rem) / U[i][i]
-        cen = -sh / U[i][i]
-        for z in range(math.ceil(cen - rad), math.floor(cen + rad) + 1):
-            cur[i] = z
-            d = U[i][i] * z + sh
-            rec(i - 1, acc_f + d * d)
+            sh = sum(U[i][j] * cur[j] for j in range(i + 1, s))
+            rem = R2_search - acc_f
+            if rem < 0.0:
+                return
+            rad = math.sqrt(rem) / U[i][i]
+            cen = -sh / U[i][i]
+            for z in range(math.ceil(cen - rad), math.floor(cen + rad) + 1):
+                cur[i] = z
+                d = U[i][i] * z + sh
+                rec(i - 1, acc_f + d * d)
 
-    rec(s - 1, 0.0)
+        rec(s - 1, 0.0)
+    else:
+        U_d = _cholesky_upper_d(Y_dec)
+        # Estimate covering & lam1 in exact Decimal from Gram-Schmidt diagonal
+        diag_sq = [U_d[i][i] * U_d[i][i] for i in range(s)]
+        lam1_ub_d = min(Y_dec[i][i] for i in range(s))
+        # First pass: find exact coset minima within covering radius
+        R2_cov_d = sum(diag_sq) + Decimal(9) * lam1_ub_d + Decimal(1)
+        best_norm = [None] * N2
+        best_vecs = [[] for _ in range(N2)]
+        all_vecs_by_a = [[] for _ in range(N2)]
+        cur = [0] * s
+
+        def rec_d(i, acc_d):
+            if i < 0:
+                v = tuple(cur)
+                mask = 0
+                for k in range(s):
+                    if v[k] & 1:
+                        mask |= (1 << k)
+                qd = _quad_int_d(Y_dec, v)
+                all_vecs_by_a[mask].append((v, qd))
+                if best_norm[mask] is None or qd < best_norm[mask]:
+                    best_norm[mask] = qd
+                    best_vecs[mask] = [v]
+                elif qd == best_norm[mask]:
+                    best_vecs[mask].append(v)
+                return
+            sh = sum(U_d[i][j] * Decimal(cur[j]) for j in range(i + 1, s))
+            rem = R2_cov_d - acc_d
+            if rem < Decimal(0):
+                return
+            rad = rem.sqrt() / U_d[i][i]
+            cen = -sh / U_d[i][i]
+            lo_z = int((cen - rad).to_integral_value(rounding="ROUND_CEILING"))
+            hi_z = int((cen + rad).to_integral_value(rounding="ROUND_FLOOR"))
+            for z in range(lo_z, hi_z + 1):
+                cur[i] = z
+                d = U_d[i][i] * Decimal(z) + sh
+                rec_d(i - 1, acc_d + d * d)
+
+        rec_d(s - 1, Decimal(0))
     vr = []
     for a in range(1, N2):
         if len(best_vecs[a]) == 2:
@@ -339,11 +405,14 @@ def derand_inner_bits(
         M_eig = math.ceil(8.0 * (K_Y + 1.0))
         q_bits = int(max(6, math.ceil(math.log2(2.0 * M_eig + 2.0))))
 
-    B_eff = L_in + 2
+    # General L-bit rational Y has denominator <= 2^{s^2 L} (dyadic Y has L + 2);
+    # e_confine includes +L_in from lam_s^2(Y) <= 2^L in 1 / lam_min(W_unit) (App. E.4(2)).
+    B_eff = (s * s) * L_in + 2
     e_nocancel = B_eff + q_bits + 3
     e_confine = (
         math.ceil(math.log2(max(2.0, 16.0 * (2.0 * K_Y + 1.0))))
         + math.ceil(math.log2(s) + (s - 1) * math.log2(4.5) - math.log2(lam1_eff))
+        + L_in
     )
     e_scale = int(max(e_nocancel, e_confine))
     base_J = int(e_scale + (N_tri - 1) * q_bits + math.ceil(math.log2(4.0 * M)))

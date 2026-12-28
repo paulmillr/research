@@ -32,7 +32,7 @@ def _cached_shell_log2_E(s, scale_lam1_sq):
 
 
 def _find_B0_y(s, lam1_sq, S_tot, da_r, alpha=0.48, target=0.50):
-    key = (s, round(lam1_sq, 5), round(S_tot, 4), round(da_r, 4), round(alpha, 5), round(target, 5))
+    key = (s, lam1_sq, S_tot, da_r, alpha, target)
     v = _B0_Y_CACHE.get(key)
     if v is not None:
         return v
@@ -106,7 +106,7 @@ def _find_B0_y(s, lam1_sq, S_tot, da_r, alpha=0.48, target=0.50):
 
 def find_B0_zero_coset_perturbed(s, lam1_sq, S_tot, target=0.05, delta_Y=0.0):
     """Exact Blichfeldt s-dim anchor on zero coset a = 0 (Thm 3.2/4.3)."""
-    key = (s, round(lam1_sq, 5), round(S_tot, 4), round(target, 5), round(delta_Y, 6))
+    key = (s, lam1_sq, S_tot, target, delta_Y)
     v = _B0_Z_CACHE.get(key)
     if v is not None:
         return v
@@ -129,7 +129,7 @@ def find_B0_zero_coset_perturbed(s, lam1_sq, S_tot, target=0.05, delta_Y=0.0):
 
 def find_B0_wunit_0table(s, S_tot, alpha=4.0 / 9.0, target=0.05, delta_Y=0.0):
     """Thm 3.2/4.3 100%-K_Y-free 0-table W_unit Blichfeldt anchor with Lean perturbed near-vector gap (31/64)^2*mu^2."""
-    key = (s, round(S_tot, 4), round(alpha, 5), round(target, 5), round(delta_Y, 6))
+    key = (s, S_tot, alpha, target, delta_Y)
     v = _B0_W0_CACHE.get(key)
     if v is not None:
         return v
@@ -220,11 +220,17 @@ def _eval_hyperbolic_polya_qpt(s, sc, S_tot, lam1_eff, ln_inv_eta, B0, kw_r, c_a
 
 
 def exact_qpt_y_metric(s, j, M_eff, K, J, K_Y, lam1_sq, tau_min=16.0 / 15.0):
-    key = (s, j, M_eff, int(K), J, round(K_Y, 4), round(lam1_sq, 5), round(tau_min, 5))
+    if s < 1 or j < 0 or M_eff < 1 or J < 1 or K < 0.0 or K_Y < 0.0 or lam1_sq <= 0.0 or tau_min <= 0.0:
+        raise ValueError(
+            f"Invalid domain parameters: s={s}, j={j}, M_eff={M_eff}, K={K}, J={J}, K_Y={K_Y}, lam1_sq={lam1_sq}, tau_min={tau_min}"
+        )
+    if j > 1000:
+        raise OverflowError(f"Level j={j} exceeds IEEE float64 exponent range for 2^j")
+    key = (s, j, M_eff, float(K), J, K_Y, lam1_sq, tau_min)
     v = _QPT_Y_CACHE.get(key)
     if v is not None:
         return v
-    sc = float(1 << min(j, 30))
+    sc = math.ldexp(1.0, j)
     S_tot = sc * tau_min
     ln_inv_eta = s * math.log(2.0) + math.log(
         max(10.0, 1250.0 * M_eff * M_eff * (K + 1.0) * J * (2.0 * math.sqrt(2.0 * s) + 6.0) * math.sqrt(s))
@@ -245,11 +251,17 @@ def exact_qpt_y_metric(s, j, M_eff, K, J, K_Y, lam1_sq, tau_min=16.0 / 15.0):
 def exact_qpt_wunit_metric(s, j, M_eff, K, J, tau_min=16.0 / 15.0, delta_Y=None, zero_coset_only=False):
     if delta_Y is None:
         delta_Y = 1.0 / (16.0 * (s + 2.0))
-    key = (s, j, M_eff, int(K), J, round(tau_min, 5), round(delta_Y, 6), zero_coset_only)
+    if s < 1 or j < 0 or M_eff < 1 or J < 1 or K < 0.0 or tau_min <= 0.0 or not (0.0 <= delta_Y < 1.0):
+        raise ValueError(
+            f"Invalid domain parameters: s={s}, j={j}, M_eff={M_eff}, K={K}, J={J}, tau_min={tau_min}, delta_Y={delta_Y}"
+        )
+    if j > 1000:
+        raise OverflowError(f"Level j={j} exceeds IEEE float64 exponent range for 2^j")
+    key = (s, j, M_eff, float(K), J, tau_min, delta_Y, zero_coset_only)
     v = _QPT_W_CACHE.get(key)
     if v is not None:
         return v
-    sc = float(1 << min(j, 30))
+    sc = math.ldexp(1.0, j)
     S_tot = sc * tau_min
     lam1_eff = (1.0 - delta_Y) * MU_SQ
     Kw_eff = 0.25 * s * (1.0 + delta_Y) / (1.0 - delta_Y)
@@ -297,7 +309,7 @@ def unified_inner_bits(
         delta_Y = (1.0 / (16.0 * (s + 2.0))) if kappa_mode == "k2" else 0.0
         lam1_eff = (1.0 - delta_Y) * MU_SQ
         K_Y_eff = 0.25 * s * (1.0 + delta_Y) / (1.0 - delta_Y)
-        bern_pad = (math.pi * s / 16.0) * MU_SQ / math.log(2.0) + _cached_shell_log2_E(s, 0.75 * MU_SQ)
+        bern_pad = (math.pi * (0.10 * s * MU_SQ + 0.14)) / math.log(2.0) + _cached_shell_log2_E(s, 0.60 * MU_SQ)
     else:
         K_Y = K_Y_mult * s
         delta_Y = (1.0 / (16.0 * K_Y)) if kappa_mode == "k2" else 0.0
@@ -322,10 +334,10 @@ def unified_inner_bits(
     def eval_one(r_sh_bits):
         z0 = 2.0 * (2.0 ** r_sh_bits)
         rate_cheb = math.log2(z0 + math.sqrt(z0 * z0 - 1.0))
-        M = math.ceil((B_prec + bern_pad) / rate_cheb)
+        M = math.ceil((B_prec + bern_pad + 5.0) / rate_cheb)
         M = max(4, M + (M % 2))
         M_eff = M if r_sh_bits <= 0.0 else int(M * (2.0 ** (0.5 * r_sh_bits)))
-        do_decouple = use_decoupled and (kappa_mode == "k3" or B_prec > 1e7)
+        do_decouple = bool(use_decoupled)
         P_s1 = 64.0 if do_decouple else B_prec
         J = max(4, 3 * s if kappa_mode == "k2" else 8)
         for _ in range(6):
@@ -465,13 +477,13 @@ def unified_inner_bits(
 # ==============================================================================
 def exact_qpt_signed_path_laplacian(s, j, M_eff, K, J, tau_min=16.0 / 15.0, delta_Y=0.0, use_diag_envelope=True):
     """Thm 3.3(1) Certified Q_pt(s, j) strictly for unperturbed diagonal Y = diag(y_1..y_s) (y_i >= mu^2, k=3):
-    Uses the single-valued integer-q variable theta := S_tot * t, q := exp(pi * i * S_tot * t), so every term
-    carries integer exponent q^{v^T B_a v} for ALL real S_tot > 0, and |q| = exp(pi * u_q) gives damping
-    S_tot (v^T Y v - d_a) - u_q (v^T B_a v) with NO S_tot multiplying u_q.
+    Uses the single-valued integer-q variable theta := 2^j |zeta_k| t, q := exp(pi * i * theta), so every term
+    carries integer exponent q^{v^T B_a v} for ALL real S_tot = 2^j tau_m >= 1, and |q| = exp(pi * u_q) gives
+    damping S_tot (v^T Y v - d_a) - u_q (v^T B_a v) with NO S_tot multiplying u_q.
     Yields O(s * (s + ln(M K J))) with the proved diagonal product envelope (use_diag_envelope=True; O(s^2) when
     ln(MKJ)=O(s)), and O(s log s * (s + ln(M K J))) when use_diag_envelope=False.
     """
-    sc = float(1 << min(j, 30))
+    sc = math.ldexp(1.0, min(j, 500))  # exact for j <= 500; Q_pt is monotone non-increasing in j
     S_tot = sc * tau_min
     lam1_eff = (1.0 - delta_Y) * MU_SQ
     ln_inv_eta = s * math.log(2.0) + math.log(
@@ -530,8 +542,8 @@ def exact_qpt_signed_path_laplacian(s, j, M_eff, K, J, tau_min=16.0 / 15.0, delt
 
 def exact_qpt_zero_coset_integer_B(s, j, M_eff, K, J, C_B, D_denom, B_frob_whitened, tau_min=16.0 / 15.0):
     """Thm 3.3(1) zero-coset (a = 0) integer-q Circle-Jensen bound (e.g., E_8, Leech Lambda_24),
-    using single-valued q := exp(pi * i * S_tot * t / D_denom) for ALL real S_tot >= 1."""
-    sc = float(1 << min(j, 30))
+    using single-valued q := exp(pi * i * 2^j |zeta_k| * t / D_denom) for ALL real S_tot >= 1."""
+    sc = math.ldexp(1.0, min(j, 500))  # exact for j <= 500; Q_pt is monotone non-increasing in j
     S_tot = sc * tau_min
     ln_inv_eta = s * math.log(2.0) + math.log(
         max(10.0, 1250.0 * M_eff * M_eff * (K + 1.0) * J * (2.0 * math.sqrt(2.0 * s) + 6.0) * B_frob_whitened)
@@ -570,7 +582,7 @@ def exact_qpt_zero_coset_integer_B(s, j, M_eff, K, J, C_B, D_denom, B_frob_white
 
 def exact_tight_zero_coset_Qpt(s, j, M_eff, K, J, lam1_sq=MU_SQ, tau_min=16.0 / 15.0):
     """Exact Sec. 3-4 hyperbolic Polya-Cartan bound on zero coset a = 0 (apples-to-apples baseline)."""
-    sc = float(1 << min(j, 30))
+    sc = math.ldexp(1.0, min(j, 500))  # exact for j <= 500; Q_pt is monotone non-increasing in j
     S_tot = sc * tau_min
     ln_inv_eta = s * math.log(2.0) + math.log(
         max(10.0, 1250.0 * M_eff * M_eff * (K + 1.0) * J * (2.0 * math.sqrt(2.0 * s) + 6.0) * math.sqrt(s))

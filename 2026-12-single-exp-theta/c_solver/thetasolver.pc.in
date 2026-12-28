@@ -8,4 +8,5 @@ Description: Certified single-exponential complex Riemann theta solver (C11 / FL
 Version: @VERSION@
 URL: https://github.com/paulmillr/research
 Cflags: -I${includedir} -I@FLINT_PREFIX@/include
-Libs: -L${libdir} -Wl,-rpath,${libdir} -lthetasolver -L@FLINT_PREFIX@/lib -Wl,-rpath,@FLINT_PREFIX@/lib -lflint -lmpfr -lgmp -lm -lpthread
+Libs: -L${libdir} -lthetasolver
+Libs.private: -L@FLINT_PREFIX@/lib -lflint -lmpfr -lgmp -lm -lpthread

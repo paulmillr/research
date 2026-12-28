@@ -64,10 +64,9 @@ theorem symplectic_isoduality_block_matrix {n : Type*} [Fintype n] [DecidableEq 
     rw [hstep2, hsymp, hJ2, neg_neg]
   exact ⟨hsymp, hgram_inv⟩
 
-/-- **Unnormalized FWHT Doubling Conservation Law (`Obs 1.2(1)`)**:
-starting unnormalized FWHT doubling at any scale `τ₀ > 0` requires initial precision `p₀ = τ₀ * B`
-to preserve `2^{-B}` accuracy at `τ = 1`, which makes the initial truncation squared radius
-`R_init(τ₀)^2 = (p₀ * ln 2) / (π * τ₀) = (B * ln 2) / π` identically invariant under `τ₀`. -/
+/-- **Algebraic Scale-Cancellation Identity for Unnormalized FWHT Radius (`Obs 1.2(1)`)**:
+algebraic cancellation of `τ₀ > 0` in `((τ₀ * B) * ln 2) / (π * τ₀) = (B * ln 2) / π`
+(the analytic precision-requirement derivation `p₀ = τ₀ * B` is in Appendix B.2(1)). -/
 theorem fwht_unnormalized_conservation_radius {τ₀ B : ℝ} (hτ : 0 < τ₀) :
     ((τ₀ * B) * Real.log 2) / (Real.pi * τ₀) = (B * Real.log 2) / Real.pi := by
   have hτne : τ₀ ≠ 0 := ne_of_gt hτ

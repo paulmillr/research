@@ -6,9 +6,11 @@ import ThetaSolver.TightCartanCircleBounds
 /-!
 # MultidimGoeAnticoncentration: Multidimensional GOE Anti-Concentration Beyond the 1D Cartan Floor (`Sec. 3`, `Sec. 3`)
 
-Machine-checked universal first-principles proofs (0 `sorry`, 0 `admit`, 0 `native_decide`,
-0 hardcoded decimal `norm_num` shells, strictly standard axioms), directly composing with
-`ThetaSolver.TightCartanCircleBounds`:
+Machine-checked algebraic, geometric, and elementary transcendental cores (0 `sorry`,
+0 `admit`, 0 `native_decide`, 0 hardcoded decimal `norm_num` shells, strictly standard axioms),
+directly composing with `ThetaSolver.TightCartanCircleBounds` (holomorphic Jensen/Cartan/Pólya
+and Carbery–Wright estimates proved in App. C enter as explicit hypotheses `hjensen`, `htaylor`,
+`hcw` where noted):
 
 1. **`Thm 3.3(1)` (Signed Path-Laplacian Integer-`q` Circle-Jensen Breakthrough on Diagonal `Y`):**
    - `signed_path_laplacian_spectral_bound`: `0 ≤ ∑ (σ_k v_k - σ_{k+1} v_{k+1})² ≤ 4 ∑ v_i²` for ALL `s`.
@@ -257,14 +259,11 @@ theorem q_circle_blaschke_conservation_and_convex_ratio
   refine ⟨h1.1, ?_, h2⟩
   simpa only [mul_one] using h1.2
 
-/-- **Thm 3.3(1)g (General Wrapped-Gaussian Radon–Nikodym Tail Bound):**
-Proves the general wrapped-Gaussian tail inequality: wrapping a centered Gaussian
-`N(0, σ²)` modulo `2` onto the unit circle `|q| = 1` inflates the peak density relative to
-`1 / (√(2 π) σ)` by at most `1 + 2 * e^{-2/σ²} / (1 - e^{-2/σ²})`. Whenever `0 < σ ≤ 3/4`,
-`exp(-2 / σ²) ≤ 1 / 25` and `1 + 2 * exp(-2 / σ²) / (1 - exp(-2 / σ²)) ≤ 11 / 10`.
-(In Appendix C.3, where `q = exp(π i S_tot t)`, this bound is applied to `θ = S_tot * t`
-with `σ = S_tot * σ_t ≥ σ_t` for `S_tot ≥ 1` — and for `σ > 3/4`, wrapping modulo `2`
-flattens the density even closer to uniform!) -/
+/-- **Thm 3.3(1)g (Scalar Exponential Tail Lemma for Wrapped-Gaussian Bound):**
+Proves the two scalar exponential inequalities `exp(-2 / σ_t^2) ≤ 1 / 25` and
+`1 + 2 * exp(-2 / σ_t^2) / (1 - exp(-2 / σ_t^2)) ≤ 11 / 10` for `0 < σ_t ≤ 3/4`.
+(The wrapped-Gaussian mod-2 density bound `p_wrap(0) ≤ 1/2 + 1/(√(2π) σ_eff)` for all
+`σ_eff > 0` and its application to the GOE phase projection appear in Appendix C.3(1)(e).) -/
 theorem wrapped_gaussian_radon_nikodym_tail (σ_t : ℝ)
     (hσ0 : 0 < σ_t) (hσ1 : σ_t ≤ 3 / 4) :
     Real.exp (-(2 / σ_t ^ 2)) ≤ 1 / 25 ∧
@@ -406,7 +405,7 @@ theorem integer_psd_distortion_det_lower_bound {s : ℕ}
   have hprod_le : ∏ i : Fin s, lam i ≤ C_B ^ s := by
     calc ∏ i : Fin s, lam i
         ≤ ∏ _i : Fin s, C_B :=
-          Finset.prod_le_prod (fun i _ => le_of_lt (hlam_pos i)) (fun i _ => hlam_le i)
+          Finset.prod_le_prod₀ (fun i _ => le_of_lt (hlam_pos i)) (fun i _ => hlam_le i)
       _ = C_B ^ s := by simp [Finset.prod_const]
   have h1 : 1 ≤ D_Y * C_B ^ s := by
     have hle : 1 / D_Y ≤ C_B ^ s := le_trans hdet hprod_le
@@ -416,7 +415,7 @@ theorem integer_psd_distortion_det_lower_bound {s : ℕ}
   have hprod'_le : ∏ i : Fin (s - 1), lam' i ≤ C_B ^ (s - 1) := by
     calc ∏ i : Fin (s - 1), lam' i
         ≤ ∏ _i : Fin (s - 1), C_B :=
-          Finset.prod_le_prod (fun i _ => le_of_lt (hlam'_pos i)) (fun i _ => hlam'_le i)
+          Finset.prod_le_prod₀ (fun i _ => le_of_lt (hlam'_pos i)) (fun i _ => hlam'_le i)
       _ = C_B ^ (s - 1) := by simp [Finset.prod_const]
   have h2 : 4 * d_a ≤ D_Y * C_B ^ (s - 1) := by
     have hle : (4 * d_a) / D_Y ≤ C_B ^ (s - 1) := le_trans hdet' hprod'_le
@@ -429,11 +428,10 @@ theorem integer_psd_distortion_det_lower_bound {s : ℕ}
 -- Obs 3.4(3): Taylor–Carbery–Wright Impossibility & GOE Fourier-Isolation Wall
 -- ============================================================================
 
-/-- **Obs 3.4(3)a (Algebraic Impossibility of Taylor Truncation + Carbery–Wright for Analytic Functions):**
-Approximating an analytic function on radius `R < U` (`ρ_log = log_2(U / R) > 0`) to error `ε / 2`
-requires Taylor degree `d * ρ_log ≥ log_inv_eps + log_2M` (`log_2M ≥ 0`), while Carbery–Wright
-`2^{-s}` small-ball requires `log_inv_eps ≥ d * s`. Whenever `s > ρ_log` (`s ≥ 2` at `U / R = 2`),
-these two inequalities are algebraically contradictory (`False`)! -/
+/-- **Obs 3.4(3)a (Algebraic Contradiction Core for Taylor Truncation + Carbery–Wright):**
+Given the Taylor degree requirement `log_inv_eps + log_2M ≤ d * ρ_log` (`htaylor`) and
+Carbery–Wright small-ball requirement `d * s ≤ log_inv_eps` (`hcw`) from App. C.4(3), proves
+algebraic contradiction (`False`) whenever `ρ_log < s` (`s ≥ 2` at `U / R = 2`). -/
 theorem taylor_carbery_wright_contradiction
     (d s ρ_log log_inv_eps log_2M : ℝ)
     (hd : 0 < d) (hM : 0 ≤ log_2M) (hs : ρ_log < s)

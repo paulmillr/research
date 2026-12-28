@@ -254,6 +254,13 @@ int theta_perturb_draw_and_certify(
     theta_rng_t *rng,
     slong B_draw)
 {
+    if (pt == NULL || st == NULL || rng == NULL) return -1;
+    if (st->s < 1 || st->s > THETA_MAX_RANK || pt->s != st->s) return -1;
+    if (pt->has_shift != st->has_shift || !st->w_unit_certified) return -1;
+    if (pt->has_shift && (!pt->a_u || !pt->a_w || !pt->Delta_u || !pt->Delta_w || !st->t_prime))
+        return -1;
+    if (B_draw > THETA_MAX_PREC_BITS) return -1;
+
     const slong s = st->s;
     if (B_draw < 32) B_draw = 64;
     pt->B_draw = B_draw;
@@ -396,7 +403,17 @@ int theta_perturb_build_node(
     const theta_perturb_t *pt,
     const fmpq_t zeta_k)
 {
+    if (st == NULL || pt == NULL || st->s < 1 || st->s > THETA_MAX_RANK) return -1;
+    if (pt->s != st->s || pt->has_shift != st->has_shift || !pt->inv1_certified) return -1;
+    if (fmpz_sgn(fmpq_denref(zeta_k)) <= 0) return -1;
     const slong s = st->s;
+    if (fmpq_mat_nrows(X_k) != s || fmpq_mat_ncols(X_k) != s ||
+        fmpq_mat_nrows(Y_k) != s || fmpq_mat_ncols(Y_k) != s)
+        return -1;
+    if (st->has_shift && (u_k == NULL || w_k == NULL || t_k == NULL ||
+                          pt->Delta_u == NULL || pt->Delta_w == NULL ||
+                          st->u_prime == NULL || st->w_prime == NULL))
+        return -1;
     fmpq_t q_t;
     fmpq_init(q_t);
 

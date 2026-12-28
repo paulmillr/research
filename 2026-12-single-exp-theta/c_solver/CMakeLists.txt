@@ -12,10 +12,6 @@ option(THETA_NATIVE_ARCH "Enable -march=native optimizations" ON)
 
 set(FLINT_PREFIX "" CACHE PATH "Prefix of FLINT 3.3+ installation (optional)")
 
-if(NOT FLINT_PREFIX AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../.local/flint/include/flint/flint.h")
-    get_filename_component(FLINT_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/../../../.local/flint" ABSOLUTE)
-endif()
-
 find_path(FLINT_INCLUDE_DIR flint/flint.h HINTS "${FLINT_PREFIX}/include" /usr/local/include /usr/include)
 find_library(FLINT_LIBRARY NAMES flint HINTS "${FLINT_PREFIX}/lib" /usr/local/lib /usr/lib)
 find_library(MPFR_LIBRARY NAMES mpfr HINTS "${FLINT_PREFIX}/lib" /usr/local/lib /usr/lib)
@@ -35,11 +31,13 @@ set(THETA_CORE_SRCS
     src/doubling.c
     src/params.c
     src/stage1_circle.c
-    src/stage1_shared_arc.c
+    src/stage1_fast_ball.c
     src/stage1_stream_pc.c
     src/stage2_interp.c
+    src/aux_shift.c
     src/all_chars.c
     src/solver.c
+    src/cert.c
     src/c_api.c
 )
 
@@ -49,7 +47,13 @@ target_include_directories(thetasolver_obj PUBLIC
     $<INSTALL_INTERFACE:include>
     ${FLINT_INCLUDE_DIR}
 )
-target_compile_options(thetasolver_obj PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(thetasolver_obj PRIVATE
+    -O3 -Wall -Wextra -Wno-unused-parameter
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security
+)
+if(UNIX AND NOT APPLE)
+    add_link_options(-Wl,-z,relro,-z,now -Wl,-z,noexecstack)
+endif()
 if(THETA_NATIVE_ARCH)
     target_compile_options(thetasolver_obj PRIVATE -march=native)
 endif()
@@ -95,12 +99,15 @@ endif()
 if(THETA_BUILD_BENCH)
     add_executable(bench_vs_flint bench/bench_vs_flint.c)
     target_link_libraries(bench_vs_flint PRIVATE thetasolver_static)
+    add_executable(bench_matched_b0 bench/bench_matched_b0.c)
+    target_link_libraries(bench_matched_b0 PRIVATE thetasolver_static)
 endif()
 
 if(THETA_BUILD_TESTS)
     enable_testing()
     foreach(t test_flint_adapter test_stage0 test_mv13 test_doubling test_sub2s_doubling
-              test_shared_arc test_stream_pc test_all_chars test_table2 test_differential)
+              test_stream_pc test_all_chars test_table2 test_differential
+              test_cert_adversarial test_checkpoint test_aux_shift)
         add_executable(${t} tests/${t}.c)
         target_link_libraries(${t} PRIVATE thetasolver_static)
         add_test(NAME ${t} COMMAND ${t})

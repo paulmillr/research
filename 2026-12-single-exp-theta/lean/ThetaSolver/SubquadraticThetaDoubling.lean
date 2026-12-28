@@ -31,9 +31,11 @@ theorem proved from first principles (0 `sorry`, 0 `admit`, 0 `native_decide`,
 6. `ising_coset_hypercube_collapse`: Universal Ising / Weighted Max-Cut coset collapse
    theorem proving for every `D` and `4 D ε M_A < 1` that every lattice coset minimum of
    `G = I_D + ε A` is attained strictly on the hypercube `{-1, 0, +1}^D`.
-7. `siegel_cascading_zero_block_pairing`: Universal exact sign-flip pairing proving that
-   the rank-`2m` Siegel fundamental-domain matrix `Ω_m = ⨁_{r=1}^m [[i, 2^{-r}], [2^{-r}, i]]`
-   has `2^{2m-2}` identically vanishing cosets at every doubling step `j = 1, ..., m`.
+7. `siegel_cascading_zero_block_pairing`: Formalizes the exact one-block involution
+   sign-flip pairing identities (matching quadratic norm and opposite odd-coset parity)
+   underlying the vanishing of `2^{2m-2}` cosets on `Ω_m = ⨁_{r=1}^m [[i y_m, 2^{-r}], [2^{-r}, i y_m]]`
+   at every doubling step `j = 1, ..., m` (the tensor-product theta assembly and coset count
+   are proved analytically in Appendix B.2(2)).
 8. `sqrt_cascading_precision_halving`: Universal inductive proof that `m` steps of
    square-root error amplification `e (k + 1)^2 ≥ c * e k` force `e m ^ (2^m) ≥ c^(2^m - 1) * e 0`,
    implying exponential `2^{s/2}` starting precision blowup even with an exact sign oracle.
@@ -282,11 +284,10 @@ theorem ising_coset_hypercube_collapse
 
 /-! ## 5. Complex Riemann Theta Cascading Zero Pairing & Exponential `2^{s/2}` Blowup -/
 
-/-- Universal exact sign-flip pairing for each block `Ω^{(r)} = [[i, 2^{-r}], [2^{-r}, i]]`
-    inside the Siegel fundamental domain `F_{2m}`: at step `j = r` (where `2^r * 2^{-r} = 1`),
-    the reflection `(n0, n1) ↦ (-1 - n0, n1)` leaves the imaginary quadratic form invariant
-    while negating the odd off-diagonal cross term, forcing `θ_{(1,1)}(0, 2^r Ω^{(r)}) = 0`
-    identically for EVERY block `r = 1, ..., m`. -/
+/-- Single-block integer arithmetic sign-flip identities for `B_r = [[i, 2^{-r}], [2^{-r}, i]]`:
+    at `j = r` (where `2^r * 2^{-r} = 1`), the reflection `(n0, n1) ↦ (-1 - n0, n1)` preserves
+    `(2 n0 + 1)^2 + (2 n1 + 1)^2` while negating the odd product `(2 n0 + 1)(2 n1 + 1)`.
+    (Theta-series vanishing and tensoring to `2^{2m-2}` cosets appear in Appendix B.2(2).) -/
 theorem siegel_cascading_zero_block_pairing (n0 n1 : ℤ) (r : ℕ) :
     let n0' := -1 - n0
     (2 ^ r : ℚ) * (1 / (2 ^ r : ℚ)) = 1 ∧
@@ -300,11 +301,10 @@ theorem siegel_cascading_zero_block_pairing (n0 n1 : ℤ) (r : ℕ) :
     rw [h]
     omega
 
-/-- Universal exponential precision-halving lower bound:
-    If a nonnegative error sequence `e : ℕ → ℝ` satisfies `c * e k ≤ e (k + 1) ^ 2` at each
-    vanishing square-root step (`k = 0, ..., m - 1`) with coupling constant `c ≥ 0`, then
-    `c ^ (2 ^ m - 1) * e 0 ≤ e m ^ (2 ^ m)`.
-    In particular, achieving `e m ≤ 2^{-B}` requires starting precision `P_init = Ω(2^m B)`. -/
+/-- Abstract exponential precision-halving recurrence:
+    Assuming a nonnegative sequence `e : ℕ → ℝ` satisfies `c * e k ≤ e (k + 1) ^ 2` for
+    `k = 0, ..., m - 1` with `c ≥ 0`, proves `c ^ (2 ^ m - 1) * e 0 ≤ e m ^ (2 ^ m)`.
+    (The derivation of this recurrence on `Ω_m` appears in Appendix B.2(2).) -/
 theorem sqrt_cascading_precision_halving
     (e : ℕ → ℝ) (c : ℝ) (hc : 0 ≤ c) (he : ∀ k, 0 ≤ e k)
     (hstep : ∀ k, c * e k ≤ e (k + 1) ^ 2) :
@@ -340,11 +340,11 @@ theorem sqrt_cascading_precision_halving
 
 /-! ## 6. Information-Theoretic `2^s` Sign Ambiguity of Backward Complex Doubling -/
 
-/-- Universal `2^s` information-theoretic sign ambiguity theorem:
-    Shifting `Ω ↦ Ω + 4 diag(u)` (`u ∈ {0,1}^s`) shifts the phase of `θ_a(0, 2Ω)` by
-    `2 * ∑ u_i (2 n_i + a_i)² ≡ 0 (mod 2)` identically for ALL `n, a` (so all `2^s` doubled
-    values `θ_c(0, 2Ω)` are 100% invariant!), while shifting the phase of `θ_a(0, Ω)` by
-    `∑ u_i (2 n_i + a_i)² ≡ ∑ u_i a_i² (mod 2)` (flipping `θ_a(0, Ω) ↦ (-1)^{aᵀ u} θ_a(0, Ω)`). -/
+/-- Modular-arithmetic parity congruences underlying `Obs 1.2(2)`'s `2^s` sign ambiguity:
+    for every `u, a, n : Fin s → ℤ`, `2 * ∑ u_i (2 n_i + a_i)² ≡ 0 (mod 2)` and
+    `∑ u_i (2 n_i + a_i)² ≡ ∑ u_i a_i² (mod 2)` (applied in Appendix B.2(2) to show that
+    `Ω ↦ Ω + 4 diag(u)` preserves all doubled tables `θ_c(0, 2Ω)` while flipping
+    `θ_a(0, Ω) ↦ (-1)^{aᵀ u} θ_a(0, Ω)`). -/
 theorem complex_doubling_sign_ambiguity
     {s : ℕ} (u a n : Fin s → ℤ) :
     (2 * ∑ i : Fin s, u i * (2 * n i + a i) ^ 2) % 2 = 0 ∧

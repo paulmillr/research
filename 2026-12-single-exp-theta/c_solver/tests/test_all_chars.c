@@ -202,6 +202,39 @@ int main(void)
         theta_input_clear(&in);
     }
 
+    /* 7. High-precision M=1 exact-tie I_2 (all 16 chars, B=1024) via auto Alg A.5 fallback */
+    {
+        theta_input_t in;
+        theta_input_init(&in, 2, 0, 1024);
+        fmpq_set_si(fmpq_mat_entry(in.Y, 0, 0), 1, 1);
+        fmpq_set_si(fmpq_mat_entry(in.Y, 1, 1), 1, 1);
+        fails += verify_all_vs_flint("I_2 tie M=1 (1024b)", &in, &opts, 1);
+        theta_input_clear(&in);
+    }
+
+    /* 8. Cascading-zero s=4 Omega_2 (all 256 chars, B=128) via auto Alg A.5 M=1 fallback */
+    {
+        theta_input_t in;
+        theta_input_init(&in, 4, 0, 128);
+        for (slong i = 0; i < 4; i++) fmpq_set_si(fmpq_mat_entry(in.Y, i, i), 1, 1);
+        fmpq_set_si(fmpq_mat_entry(in.X, 0, 1), 1, 2);
+        fmpq_set_si(fmpq_mat_entry(in.X, 1, 0), 1, 2);
+        fmpq_set_si(fmpq_mat_entry(in.X, 2, 3), 1, 4);
+        fmpq_set_si(fmpq_mat_entry(in.X, 3, 2), 1, 4);
+        fails += verify_all_vs_flint("Omega_2 s=4 M=1 (256c)", &in, &opts, 1);
+        theta_input_clear(&in);
+    }
+
+    /* 9. Forced Alg A.5 M=1 on shifted F_3 (all 64 chars, B=128) */
+    {
+        theta_input_t in;
+        fill_family_F(&in, 3, 1, 128);
+        theta_opts_t opts_a5 = opts;
+        opts_a5.mode = THETA_MODE_AUX_SHIFT;
+        fails += verify_all_vs_flint("F_3 shifted Alg A.5 M=1", &in, &opts_a5, 1);
+        theta_input_clear(&in);
+    }
+
     flint_cleanup();
     if (fails == 0) {
         printf("=== ALL %s PASSED (100%% 1-to-1 acb_overlaps across ALL 4^s chars!) ===\n", "test_all_chars");

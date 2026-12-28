@@ -299,7 +299,7 @@ def coset_min_voronoi_d(Y):
             3 * den_digits + 400,
             4 * max_int_digits + 400,
         )
-        need_prec = min(max_prec_cap, max(need_prec, max_int_digits + 60))
+        need_prec = min(max_prec_cap, max(need_prec, 2 * max_int_digits + 60))
         getcontext().prec = need_prec
         den_dec = Decimal(den_lcm)
         # Auto-escalate Decimal precision dynamically if nearly-singular or extreme-range Gram matrix
@@ -507,8 +507,12 @@ def greedy_successive_minima_from_vr_d(Y, vr):
     return chosen, lam_sq, e_basis
 
 
-def build_scale_flattened_metric_d(Y, vr):
-    """Construct Thm 3.1 unit-capped scale-flattened metric W_unit = L_W^T L_W with c_i = mu / lam_i(Y)."""
+def build_scale_flattened_metric_d(Y, vr, relaxed: bool = False):
+    """Construct Thm 3.1 unit-capped scale-flattened metric W_unit = L_W^T L_W with c_i = mu / lam_i(Y).
+
+    Uses mu^2 = min(sqrt(3)/2, lam_1^2(Y)) on classical F_s (relaxed=False) and
+    mu^2 = min(0.85, lam_1^2(Y)) on relaxed F_s^{rel} (relaxed=True).
+    """
     s = len(Y)
     sm_vecs, lam_sq, e_basis, prec_used = _greedy_successive_minima_core_d(Y, vr)
     old_prec = getcontext().prec
@@ -518,7 +522,8 @@ def build_scale_flattened_metric_d(Y, vr):
             sys.set_int_max_str_digits(0)
         getcontext().prec = max(old_prec, prec_used)
         Q = [[sum(e_basis[i][p] * Y[p][j] for p in range(s)) for j in range(s)] for i in range(s)]
-        mu_sq_cap = Decimal(3).sqrt() / D2
+        fs_cap = Decimal(3).sqrt() / D2
+        mu_sq_cap = Decimal("0.85") if relaxed else fs_cap
         mu_sq = min(mu_sq_cap, lam_sq[0])
         c = [(mu_sq / lam_sq[i]).sqrt() for i in range(s)]
         L_W = [[c[i] * Q[i][j] for j in range(s)] for i in range(s)]
@@ -531,22 +536,39 @@ def build_scale_flattened_metric_d(Y, vr):
 
 
 def _voronoi_gap_cert_d(Y, D_min, v0_rep, vr):
+    """Exact-Fraction Voronoi second-shortest gap certifier (immune to ambient Decimal cancellation)."""
     s = len(Y)
     N2 = 1 << s
+    Y_fr = [[Fraction(Y[i][j]) for j in range(s)] for i in range(s)]
+
+    def _quad_int_fr(vec):
+        tot = Fraction(0)
+        for i in range(s):
+            vi = vec[i]
+            if vi:
+                tot += Y_fr[i][i] * (vi * vi)
+                for j in range(i + 1, s):
+                    vj = vec[j]
+                    if vj:
+                        tot += 2 * Y_fr[i][j] * (vi * vj)
+        return tot
+
     gaps = [None] * N2
     evals = 0
     for a in range(N2):
         v0 = v0_rep[a]
         neg_v0 = tuple(-x for x in v0)
-        da_int = D_min[a]
+        da_fr = _quad_int_fr(v0)
+        min_fr = None
         for r in vr:
             cand = tuple(v0[k] + 2 * r[k] for k in range(s))
             evals += 1
             if cand == neg_v0:
                 continue
-            ex = (_quad_int_d(Y, cand) - da_int) / D4
-            if gaps[a] is None or ex < gaps[a]:
-                gaps[a] = ex
+            ex_fr = (_quad_int_fr(cand) - da_fr) / 4
+            if min_fr is None or ex_fr < min_fr:
+                min_fr = ex_fr
+        gaps[a] = Decimal(min_fr.numerator) / Decimal(min_fr.denominator)
     return min(gaps), gaps, evals
 
 
@@ -633,13 +655,17 @@ def _make_unimodular_int_matrix(s, rng, steps=5):
 
 
 def _solve_tau_circle_fft_node_d(da_d, top_eval_fn, J, d_ord=20, ratio=0.75, N_fft=64):
-    """Inward-shrinking Circle-Cauchy-FFT node solver with exact 100-digit Decimal gap subtraction."""
+    """Inward-shrinking Circle-Cauchy-FFT node solver with 120-digit Decimal gap subtraction."""
+    from decimal import localcontext
     N2 = len(da_d)
-    for a in range(N2):
-        for c in range(N2):
-            raw_gap_init = float(da_d[c] + da_d[c ^ a] - da_d[a])
-            if raw_gap_init < -1e-11:
-                raise ValueError(f"Negative coset gap detected: {raw_gap_init}")
+    gap_tol = Decimal("1e-30")
+    with localcontext() as ctx:
+        ctx.prec = max(120, getcontext().prec)
+        for a in range(N2):
+            for c in range(N2):
+                raw_gap_d = da_d[c] + da_d[c ^ a] - da_d[a]
+                if raw_gap_d < -gap_tol:
+                    raise ValueError(f"Negative coset gap detected: {float(raw_gap_d)}")
     tau_0 = float(1 << J)
     J_den = max(1, J)
     r_out = [1.25 + 0.25 * j / J_den for j in range(J + 1)]
@@ -699,18 +725,30 @@ def _solve_tau_circle_fft_node_d(da_d, top_eval_fn, J, d_ord=20, ratio=0.75, N_f
                 continue
             f_fft = fft_radix2(vals, inverse=False)
             if abs(f_fft[0] * inv_N - sign0) < 0.25 * abs(sign0):
+                f_scale = max(1e-15, max(abs(z) for z in vals))
+                if max(abs(f_fft[k]) * inv_N for k in range(half_N, N_fft)) > 1e-5 * f_scale:
+                    continue
                 ratio_in = r_lo * inv_r_hi
                 modes_lo = [0j] * N_fft
+                g_modes_lo = [0j] * N_fft
                 rp_lo, rp_1, val_at_1 = 1.0, inv_N, 0j
                 for k in range(d_ord):
                     modes_lo[k] = f_fft[k] * rp_lo
+                    g_modes_lo[k] = G_fft[k] * rp_lo
                     val_at_1 += f_fft[k] * rp_1
                     rp_lo *= ratio_in
                     rp_1 *= inv_r_hi
-                return fft_radix2(modes_lo, inverse=True), val_at_1, min_m
+                f_lo_out = fft_radix2(modes_lo, inverse=True)
+                g_lo_chk = fft_radix2(g_modes_lo, inverse=True)
+                g_lo_scale = max(1e-15, max(abs(z) for z in g_lo_chk))
+                if max(abs(f_lo_out[q] * f_lo_out[q] - g_lo_chk[q]) for q in range(N_fft)) > 1e-4 * g_lo_scale:
+                    continue
+                return f_lo_out, val_at_1, min_m
         eval_G = lambda h, gp=G_poly: ps_eval(gp, h)
         r_cands = (r_hi, 0.75 * r_hi + 0.25 * r_lo, 0.5 * (r_hi + r_lo), 0.25 * r_hi + 0.75 * r_lo, r_lo)
-        f_poly, r_star, _, min_m = circle_cauchy_sqrt_extract(eval_G, sign0, d_ord, r_cand_list=r_cands, N_fft=N_fft)
+        f_poly, r_star, _, min_m = circle_cauchy_sqrt_extract(
+            eval_G, sign0, d_ord, r_cand_list=r_cands, N_fft=N_fft, neg_tol=1e-6
+        )
         assert r_lo - 1e-12 <= r_star <= r_hi + 1e-12
         modes_lo = [0j] * N_fft
         rp_lo = float(N_fft)
@@ -747,20 +785,30 @@ def _solve_tau_circle_fft_node_d(da_d, top_eval_fn, J, d_ord=20, ratio=0.75, N_f
             sc_next = float(1 << (j + 1))
             r_hi, r_lo = r_out[j + 1], r_out[j]
             h_hi = h_out_all[j + 1]
+            min_re_tau = t_cur - abs(dt) * r_hi
             nxt_circ = []
             nxt_h_lvl = []
             nxt_const = []
             w_cache = {}
+            with localcontext() as ctx:
+                ctx.prec = max(120, getcontext().prec)
+                gaps_mat = []
+                for a in range(N2):
+                    da_a = da_d[a]
+                    row_g = []
+                    for c in range(N2):
+                        rg = da_d[c] + da_d[c ^ a] - da_a
+                        if rg < -gap_tol:
+                            raise ValueError(f"Negative coset gap detected: {float(rg)}")
+                        row_g.append(0.0 if rg <= 0 else float(rg))
+                    gaps_mat.append(row_g)
             for a in range(N2):
-                da_a = da_d[a]
+                row_g = gaps_mat[a]
                 all_c_const = True
                 g0_const = 0j
                 for c in range(N2):
-                    raw_gap = float(da_d[c] + da_d[c ^ a] - da_a)
-                    if raw_gap < -1e-11:
-                        raise ValueError(f"Negative coset gap detected: {raw_gap}")
-                    gap = 0.0 if raw_gap < 0.0 else raw_gap
-                    if sc_next * t_cur * gap > 24.0:
+                    gap = row_g[c]
+                    if min_re_tau > 0.0 and math.pi * sc_next * min_re_tau * gap > 45.0:
                         continue
                     if (not cur_const[c]) or (not cur_const[c ^ a]) or gap > 1e-15:
                         all_c_const = False
@@ -782,11 +830,8 @@ def _solve_tau_circle_fft_node_d(da_d, top_eval_fn, J, d_ord=20, ratio=0.75, N_f
                     ca = c ^ a
                     if a != 0 and c > ca:
                         continue
-                    raw_gap = float(da_d[c] + da_d[ca] - da_a)
-                    if raw_gap < -1e-11:
-                        raise ValueError(f"Negative coset gap detected: {raw_gap}")
-                    gap = 0.0 if raw_gap < 0.0 else raw_gap
-                    if sc_next * t_cur * gap > 24.0:
+                    gap = row_g[c]
+                    if min_re_tau > 0.0 and math.pi * sc_next * min_re_tau * gap > 45.0:
                         continue
                     cc = cur_circ[c]
                     cca = cur_circ[ca]
@@ -830,6 +875,8 @@ def solve_k2_ky_free(
 ):
     """Thm 4.3 zero-oracle, K_Y-free & lam1-free O~(2^{2s} poly(L, B)) complex Riemann theta solver
     with Delta_floor Las Vegas restart."""
+    if not isinstance(M_cheb, int) or isinstance(M_cheb, bool) or M_cheb < 2:
+        raise ValueError("M_cheb must be an integer >= 2")
     if M_cheb % 2 != 0:
         M_cheb += 1
     s = len(Y)
@@ -845,7 +892,8 @@ def solve_k2_ky_free(
     wts = [r / denom for r in raw]
 
     DX_cur, DY_cur = DX, DY
-    for trial in range(8):
+    trial = 0
+    while True:
         if retry_counter is not None:
             retry_counter[0] += 1
         if trial > 0:
@@ -854,8 +902,17 @@ def solve_k2_ky_free(
             _, _, _, _, _, L_W, _ = build_scale_flattened_metric_d(Y, vr_b)
             sig_x = 1.0 / (4.0 * (2.0 * math.sqrt(2.0 * s) + 6.0))
             sig_y = 1.0 / (4.0 * (s + 2.0) * (2.0 * math.sqrt(2.0 * s) + 6.0))
-            AX_f = make_goe_matrix(s, rng_fb, sig_x)
-            AY_f = make_goe_matrix(s, rng_fb, sig_y)
+            # Enforce Algorithm A.4 Invariant (i) spectral-norm caps on retry draws
+            cap_x = 0.25
+            cap_y = 0.25 / (s + 2.0)
+            while True:
+                AX_f = make_goe_matrix(s, rng_fb, sig_x)
+                AY_f = make_goe_matrix(s, rng_fb, sig_y)
+                if (
+                    math.sqrt(sum(AX_f[i][j] ** 2 for i in range(s) for j in range(s))) <= cap_x
+                    and math.sqrt(sum(AY_f[i][j] ** 2 for i in range(s) for j in range(s))) <= cap_y
+                ):
+                    break
             AX_d = [[Decimal(repr(AX_f[i][j])) for j in range(s)] for i in range(s)]
             AY_d = [[Decimal(repr(AY_f[i][j])) for j in range(s)] for i in range(s)]
             tmpX = [[sum(AX_d[i][m] * L_W[m][j] for m in range(s)) for j in range(s)] for i in range(s)]
@@ -883,7 +940,8 @@ def solve_k2_ky_free(
                 trial_ok = False
                 break
             min_gap_all = min(min_gap_all, gap_k)
-            J_gap = max(4, math.ceil(math.log2(14.0 / gap_k)))
+            c_seed = 4.0 * s * math.log2(s + 2.0) + 16.0
+            J_gap = max(4, math.ceil(math.log2(c_seed / gap_k)))
             max_J_all = max(max_J_all, J_gap)
             da_k = [Dk_min[a] / D4 for a in range(N2)]
             qX_dec = [_quad_int_d(Xk, vk0_rep[a]) / D4 for a in range(N2)]
@@ -911,24 +969,46 @@ def solve_k2_ky_free(
                 acc[a] += wk * norm_vals_k[a] * math.exp(-math.pi * d_shift)
         if trial_ok:
             return acc, min_gap_all, max_J_all, max_shift_all
-    raise RuntimeError("Las Vegas tie-breaking restart exhausted without certifying gap >= Delta_floor")
+        trial += 1
 
 
 def exact_wunit_level_Q(s: int, j: int, M: int, K: float, J: int, delta_Y: float = 0.0, lam1_sq: float = math.sqrt(3.0) / 2.0):
     """Sec. 3 standalone 100%-unconditional K_Y-free & lam1-free global 2^s-coset Cartan bound."""
+    if s < 1 or j < 0 or M < 1 or J < 1 or K < 0.0 or lam1_sq <= 0.0 or not (0.0 <= delta_Y < 1.0):
+        raise ValueError(
+            f"Invalid domain parameters: s={s}, j={j}, M={M}, K={K}, J={J}, delta_Y={delta_Y}, lam1_sq={lam1_sq}"
+        )
     mu_sq = min(math.sqrt(3.0) / 2.0, lam1_sq)
-    sc = float(1 << min(j, 30))
     lam1_eff = lam1_sq - delta_Y * mu_sq
-    log2_E_strip = _cached_shell_log2_E(s, 0.5 * sc * lam1_eff)
-    log2_E_anchor = _cached_shell_log2_E(s, sc * lam1_eff)
-    ln_E_strip = log2_E_strip * math.log(2.0)
-    ln_E1 = log2_E_anchor * math.log(2.0)
-    beta_sc = (81.0 / (16.0 * math.pi * mu_sq)) * (ln_E1 + 3.5)
-    B_eff = beta_sc / (1.0 - delta_Y)
-    inv_one_minus_r = 2.0 * (B_eff + 1.0)
-    ln_M_y0_over_c = ln_E_strip + (math.pi * s / 8.0) * (1.0 + delta_Y) * mu_sq + math.log(1.0 / 0.95)
-    n_int = math.ceil(sc / (16.0 * beta_sc))
-    c_part = n_int * (4.0 * math.pi * math.e * (B_eff + 1.0)) / sc
+    eff_log2 = j + math.log2(lam1_eff)
+    if eff_log2 > 800.0:
+        # Asymptotic exact regime: r = 1 shell contributes 2^s => log2_E = s (NOT 0!).
+        log2_E_strip = float(s) + 1e-12
+        log2_E_anchor = float(s) + 1e-12
+        ln_E_strip = log2_E_strip * math.log(2.0)
+        ln_E1 = log2_E_anchor * math.log(2.0)
+        beta_sc = (81.0 / (16.0 * math.pi * mu_sq)) * (ln_E1 + 3.5)
+        B_eff = beta_sc / (1.0 - delta_Y)
+        inv_one_minus_r = 2.0 * (B_eff + 1.0)
+        ln_M_y0_over_c = ln_E_strip + (math.pi * s / 8.0) * (1.0 + delta_Y) * mu_sq + math.log(1.0 / 0.95)
+        c_part = (4.0 * math.pi * math.e * (B_eff + 1.0)) / (16.0 * beta_sc) * (1.0 + 1e-12)
+    else:
+        sc_lam1_eff = math.ldexp(lam1_eff, j)
+        log2_E_strip = _cached_shell_log2_E(s, 0.5 * sc_lam1_eff)
+        log2_E_anchor = _cached_shell_log2_E(s, sc_lam1_eff)
+        ln_E_strip = log2_E_strip * math.log(2.0)
+        ln_E1 = log2_E_anchor * math.log(2.0)
+        beta_sc = (81.0 / (16.0 * math.pi * mu_sq)) * (ln_E1 + 3.5)
+        B_eff = beta_sc / (1.0 - delta_Y)
+        inv_one_minus_r = 2.0 * (B_eff + 1.0)
+        ln_M_y0_over_c = ln_E_strip + (math.pi * s / 8.0) * (1.0 + delta_Y) * mu_sq + math.log(1.0 / 0.95)
+        if j <= 1000:
+            sc = math.ldexp(1.0, j)
+            n_int = math.ceil(sc / (16.0 * beta_sc))
+            n_int_over_sc = n_int / sc
+        else:
+            n_int_over_sc = (1.0 / (16.0 * beta_sc)) + math.ldexp(1.0, -1000)
+        c_part = n_int_over_sc * (4.0 * math.pi * math.e * (B_eff + 1.0))
     ln_inv_eta = s * math.log(2.0) + math.log(
         max(10.0, 1250.0 * M * M * (K + 1.0) * J * (2.0 * math.sqrt(2.0 * s) + 6.0) * math.sqrt(s))
     )
@@ -943,9 +1023,9 @@ def wunit_inner_bits(s: int, B_prec: float, kappa_mode: str, extra_calls_bits: f
     mu_sq = math.sqrt(3.0) / 2.0
     delta_Y = (1.0 / (16.0 * (s + 2.0))) if kappa_mode == "k2" else 0.0
     lam1_eff = (1.0 - delta_Y) * mu_sq
-    log2_E_bern = _cached_shell_log2_E(s, 0.75 * mu_sq) + (math.pi * s * mu_sq) / (16.0 * math.log(2.0))
+    log2_E_bern = _cached_shell_log2_E(s, 0.60 * mu_sq) + (math.pi * (0.10 * s * mu_sq + 0.14)) / math.log(2.0)
     log2_E0 = _cached_shell_log2_E(s, 0.5 * lam1_eff)
-    M = math.ceil((B_prec + log2_E_bern) / math.log2(2.0 + math.sqrt(3.0)))
+    M = math.ceil((B_prec + log2_E_bern + 5.0) / math.log2(2.0 + math.sqrt(3.0)))
     M += M % 2
 
     P_init = B_prec
@@ -973,10 +1053,11 @@ def wunit_inner_bits(s: int, B_prec: float, kappa_mode: str, extra_calls_bits: f
 
     d = math.ceil((P_init + log2_E0) / math.log2(5.0 / 4.0))
     if kappa_mode == "k3":
-        P_gso = max(B_prec, s * math.log2(max(2.0, s)) + 64.0)
-        stage0 = 2.0 * s + extra_calls_bits + TIE_OVERHEAD_BITS + bitops_mv13(s, B_prec)
+        P_b = max(4.0, B_prec)
+        P_gso = max(P_b, s * math.log2(max(2.0, s)) + 64.0)
+        stage0 = 2.0 * s + extra_calls_bits + TIE_OVERHEAD_BITS + bitops_mv13(s, P_b)
         stage0b = 1.0 * s + extra_calls_bits + 3.0 * math.log2(s) + math.log2(P_gso) + math.log2(math.log2(P_gso))
-        stage1a = 3.0 * s + extra_calls_bits + 2.0 + 2.0 * math.log2(s) + math.log2(B_prec) + math.log2(math.log2(B_prec))
+        stage1a = 3.0 * s + extra_calls_bits + 2.0 + 2.0 * math.log2(s) + math.log2(P_b) + math.log2(math.log2(P_b))
         stage1b = 2.0 * s + extra_calls_bits + 2.0 * math.log2(s) + math.log2(P_init) + math.log2(math.log2(P_init))
         prep = log2_add(log2_add(stage0, stage0b), log2_add(stage1a, stage1b))
     else:

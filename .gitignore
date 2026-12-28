@@ -1,0 +1,14 @@
+.local/
+**/build/
+**/dist/
+**/.lake/
+**/__pycache__/
+*.pyc
+*.pyo
+*.aux
+*.log
+*.out
+*.toc
+*.pdf
+*.zip
+.DS_Store

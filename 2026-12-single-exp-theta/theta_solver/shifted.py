@@ -83,11 +83,13 @@ def _dec_cabs(a):
     return (a[0] * a[0] + a[1] * a[1]).sqrt()
 
 
-def _dec_csqrt_locked(G, hint):
-    """Exact high-precision complex square root locked strictly to half-plane Re(w * conj(hint)) >= 0."""
+def _dec_csqrt_locked(G, hint, min_cos=0.75):
+    """Exact high-precision complex square root locked to hint with A.4(iv) cosine >= min_cos check."""
     re_g, im_g = G
     r = (re_g * re_g + im_g * im_g).sqrt()
     if r == 0:
+        if min_cos > 0:
+            raise ValueError("Zero G encountered in sign-locked square root (invariant (iv) violated)")
         return (Decimal(0), Decimal(0))
     half = Decimal("0.5")
     if re_g >= 0:
@@ -98,11 +100,20 @@ def _dec_csqrt_locked(G, hint):
         v = v_abs if im_g >= 0 else -v_abs
         u = abs(im_g) / (2 * v_abs) if v_abs != 0 else Decimal(0)
     if isinstance(hint, complex):
-        dot = float(u) * hint.real + float(v) * hint.imag
+        h_re, h_im = Decimal(str(hint.real)), Decimal(str(hint.imag))
     else:
-        dot = u * hint[0] + v * hint[1]
+        h_re, h_im = hint[0], hint[1]
+    dot = u * h_re + v * h_im
     if dot < 0:
-        return (-u, -v)
+        u, v, dot = -u, -v, -dot
+    if min_cos > 0:
+        h_norm = (h_re * h_re + h_im * h_im).sqrt()
+        w_norm = (u * u + v * v).sqrt()
+        if h_norm == 0 or dot < Decimal(str(min_cos)) * w_norm * h_norm:
+            raise ValueError(
+                f"Sign-lock cosine check failed: dot={float(dot):.6g}, "
+                f"threshold={min_cos}*{float(w_norm * h_norm):.6g}"
+            )
     return (u, v)
 
 
@@ -213,13 +224,15 @@ def _build_W_unit_dec(Y_dec, vr):
 
 
 def stage1_shifted_circle_fft(da_z_dec, da_0_dec, top_eval_z_fn, top_eval_0_fn, J, d_ord=18, ratio=0.80, N_fft=64, return_cert=False, lam1_sq_cert=None):
-    """Low-precision Stage-1 Inward Circle-Cauchy-FFT for BOTH 0-table and shifted z-table
-    in STRICT O(2^s) space (zero 2^{2s} gap tables; O(2^s)-capped weight cache; exact Decimal gap subtraction).
+    """Small-s prototype Stage-1 Inward Circle-Cauchy-FFT for 0-table and shifted z-table
+    without 2^{2s} gap tables (O(2^s)-capped weight cache; exact Decimal gap subtraction;
+    asymptotic O~(2^s)-space MV13/Arb implementation lives in c_solver/).
 
-    When return_cert=True, also returns online invariant (iii) diagnostics: min_circ_mod,
+    When return_cert=True, also returns online invariant (iii) diagnostics: min_circ_mod (min |G|),
     max_step_ratio, branch_closed, continuous polynomial-square residual max_poly_sq_err,
     and Blaschke-Harnack diagnostic max_bh_ratio using an INDEPENDENT analytic theta-series
     outer-circle majorant (`exact_shell_log2_E` on |h| = R_an_cert, not truncated G_poly alone).
+    Note: global branch sign is anchored inductively at h = 0 from the caller-supplied top seed.
     """
     N2 = len(da_0_dec)
     s_cert = max(1, (N2 - 1).bit_length())
@@ -313,12 +326,23 @@ def stage1_shifted_circle_fft(da_z_dec, da_0_dec, top_eval_z_fn, top_eval_0_fn, 
                 dr, di = prev_r - cr, prev_i - ci
                 if dr * dr + di * di < 0.2025 * (ac2 if ac2 >= prev_a2 else prev_a2):
                     f_fft = fft_radix2(vals, inverse=False)
+                    if abs(f_fft[0] * inv_N - sign0) >= 0.25 * abs(sign0):
+                        continue
+                    f_scale = max(1e-15, max(abs(z) for z in vals))
+                    if max(abs(f_fft[k]) * inv_N for k in range(half_N, N_fft)) > 1e-5 * f_scale:
+                        continue
                     val_at_1 = 0j
                     modes_lo = [0j] * N_fft
                     for k in range(d_ord):
                         fk = f_fft[k]
                         val_at_1 += fk * one_scales[k]
                         modes_lo[k] = fk * lo_scales[k]
+                    f_lo_chk = fft_radix2(modes_lo, inverse=True)
+                    g_modes_lo = [G_fft[k] * lo_scales[k] if k < d_ord else 0j for k in range(N_fft)]
+                    g_lo_chk = fft_radix2(g_modes_lo, inverse=True)
+                    g_lo_scale = max(1e-15, max(abs(z) for z in g_lo_chk))
+                    if max(abs(f_lo_chk[q] * f_lo_chk[q] - g_lo_chk[q]) for q in range(N_fft)) > 1e-4 * g_lo_scale:
+                        continue
                     if return_cert:
                         m_g = min(abs(z) for z in G_circ)
                         if m_g < cert["min_circ_mod"]:
@@ -434,7 +458,9 @@ def stage1_shifted_circle_fft(da_z_dec, da_0_dec, top_eval_z_fn, top_eval_0_fn, 
         eval_G = lambda h, gp=G_poly: ps_eval(gp, h)
         r_cands = (r_hi, 0.5 * (r_lo + r_hi), r_lo + 0.75 * (r_hi - r_lo), r_lo + 0.25 * (r_hi - r_lo), r_lo)
         try:
-            coeffs, r_fb, _, min_m_fb = circle_cauchy_sqrt_extract(eval_G, sign0, d_ord, r_cand_list=r_cands, N_fft=N_fft)
+            coeffs, r_fb, _, min_m_fb = circle_cauchy_sqrt_extract(
+                eval_G, sign0, d_ord, r_cand_list=r_cands, N_fft=N_fft, neg_tol=1e-6
+            )
         except (ValueError, RuntimeError):
             if return_cert:
                 cert["branch_closed"] = False
@@ -446,8 +472,9 @@ def stage1_shifted_circle_fft(da_z_dec, da_0_dec, top_eval_z_fn, top_eval_0_fn, 
             raise
         val_at_1 = sum(coeffs)
         if return_cert:
-            if min_m_fb < cert["min_circ_mod"]:
-                cert["min_circ_mod"] = min_m_fb
+            min_g_fb = min_m_fb * min_m_fb  # circle_cauchy_sqrt_extract returns min |sqrt(G)|; square for min |G|
+            if min_g_fb < cert["min_circ_mod"]:
+                cert["min_circ_mod"] = min_g_fb
             p2_len = 2 * d_ord - 1
             p2 = [0j] * p2_len
             p_l1 = 0.0
@@ -547,7 +574,8 @@ def stage1_shifted_circle_fft(da_z_dec, da_0_dec, top_eval_z_fn, top_eval_0_fn, 
             sc_next = float(1 << (j + 1))
             pre_j = lvl_pre[j]
             h_hi = h_out_all[j + 1]
-            sc_tcur = sc_next * t_cur
+            r_hi = r_out[j + 1]
+            min_re_tau = t_cur - abs(dt) * r_hi
             neg_pi_sc = neg_pi * sc_next
             if return_cert:
                 an_log2 = exact_shell_log2_E(s_cert, 0.10 * float(1 << j) * t_cur * lam1_sq_cert)
@@ -563,7 +591,7 @@ def stage1_shifted_circle_fft(da_z_dec, da_0_dec, top_eval_z_fn, top_eval_0_fn, 
                 for c in range(N2):
                     ca = c ^ a
                     gap = float(da_0_dec[c] + da_0_dec[ca] - da_0a)
-                    if sc_tcur * gap > 24.0:
+                    if min_re_tau > 0.0 and math.pi * sc_next * min_re_tau * gap > 45.0:
                         continue
                     cc, cca = cur_circ_0[c], cur_circ_0[ca]
                     w_base = neg_pi_sc * gap
@@ -599,7 +627,7 @@ def stage1_shifted_circle_fft(da_z_dec, da_0_dec, top_eval_z_fn, top_eval_0_fn, 
                     for c in range(N2):
                         ca = c ^ a
                         gap = float(da_z_dec[ca] + da_0_dec[c] - da_za)
-                        if sc_tcur * gap > 24.0:
+                        if min_re_tau > 0.0 and math.pi * sc_next * min_re_tau * gap > 45.0:
                             continue
                         cz, c0 = cur_circ_z[ca], cur_circ_0[c]
                         w_base = neg_pi_sc * gap
@@ -665,7 +693,8 @@ def _inv_unimodular_int(U):
 
 
 def _barycentric_weights_at_zero_dec(rnodes_dec):
-    """Certified barycentric weights at zeta = 0 for the ACTUAL rounded dyadic/Decimal nodes `rnodes_dec`."""
+    """Exact Decimal barycentric weights at zeta = 0 for small-s prototype runs (O(M^2) helper;
+    O~(M M(P_hi + M)) product-tree + fast multipoint evaluation runs in c_solver/src/params.c)."""
     M = len(rnodes_dec)
     w_raw = []
     for k in range(M):
@@ -835,8 +864,8 @@ def find_shifted_coset_mins_dec(Ym_dec, tm_dec, vr_m):
                 gzf = _quad_frac(vz_c_f) - dzf
                 if gap_z_f is None or gzf < gap_z_f:
                     gap_z_f = gzf
-        gap_0 = float(gap_0_f) if gap_0_f is not None else float("inf")
-        gap_z = float(gap_z_f) if gap_z_f is not None else float("inf")
+        gap_0 = gap_0_f if gap_0_f is not None else float("inf")
+        gap_z = gap_z_f if gap_z_f is not None else float("inf")
         return v0_0, d_0, v0_z, d_z, gap_0, gap_z
     finally:
         getcontext().prec = old_prec
@@ -873,19 +902,24 @@ def _mat_inv_frac(M):
 
 
 def _dec_mod2_pi_float(val):
-    """Reduce Decimal val modulo 2 into [0, 2) without Decimal.__mod__ quotient-size overflow."""
-    q = (val / Decimal(2)).to_integral_value(rounding="ROUND_FLOOR")
-    return float(val - Decimal(2) * q) * math.pi
+    """Reduce Decimal/Fraction val modulo 2 into [0, 2) via exact Fraction arithmetic (zero cancellation)."""
+    f = Fraction(val)
+    q = f.numerator // (2 * f.denominator)
+    rem = f - 2 * q
+    return float(rem) * math.pi
 
 
-def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=18, r0=0.12):
-    """Thm 4.3(1) ZERO-ORACLE K_Y-free Shifted Complex Riemann Theta Solver in O~(2^s) space.
+def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=18, r0=0.12, max_trials=None):
+    """Small-s Python prototype of Thm 4.3(1) K_Y-free Shifted Complex Riemann Theta Solver
+    (stores explicit Stage-0 small-s sphere/VR lists; asymptotic O~(2^s)-space MV13/Arb
+    certification lives in c_solver/).
 
     Applies Algorithm A.1's internal exact-Fraction LLL reduction + characteristic remap and
     exact mod-2 reduction of X_work into [-1, 1] (eliminating Decimal cancellation and %
     quotient overflow on arbitrarily sheared SPD matrices), auto-escalates working Decimal
-    precision cleanly, computes exact barycentric weights for the ACTUAL rounded nodes, and
-    uses the full centered holomorphic family H_a^{cent}(zeta) (both real & complex-phase).
+    precision for both diagonal dynamic range AND absolute lam_1 scale (preserving O(1)
+    W_unit perturbations against arbitrarily large Y), computes exact barycentric weights for
+    the ACTUAL rounded nodes, and uses the full centered holomorphic family H_a^{cent}(zeta).
     """
     s = len(Y_dec)
     N2 = 1 << s
@@ -935,15 +969,20 @@ def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=
         qp_rem_f = qp_phase_f_frac - 2 * (qp_phase_f_frac // 2)
         qp_phase_f = float(qp_rem_f) * math.pi
 
-        # Escalate working Decimal precision based on LLL-reduced Y_work dynamic range
+        # Escalate working Decimal precision based on BOTH LLL-reduced Y_work dynamic range
+        # (d_hi / d_lo) AND absolute scale max(d_hi, 1/d_lo) so O(1) W_unit perturbations zk * DY
+        # retain full working digits even when Y = 10^{100} * I_s (ratio = 1, huge lam_1).
         diag_pos = [Y_work_f[i][i] for i in range(s) if Y_work_f[i][i] > 0]
         if diag_pos:
             d_hi, d_lo = max(diag_pos), min(diag_pos)
             rat = d_hi / d_lo
             dyn_digits = max(0, int(math.ceil((rat.numerator.bit_length() - rat.denominator.bit_length()) * 0.30103)))
+            hi_digits = max(0, int(math.ceil((d_hi.numerator.bit_length() - d_hi.denominator.bit_length()) * 0.30103)))
+            lo_inv_digits = max(0, int(math.ceil((d_lo.denominator.bit_length() - d_lo.numerator.bit_length()) * 0.30103)))
+            scale_digits = max(dyn_digits, hi_digits, lo_inv_digits)
         else:
-            dyn_digits = 0
-        need_prec = max(old_prec, 55, dyn_digits + 35)
+            scale_digits = 0
+        need_prec = max(old_prec, 55, scale_digits + 55)
         getcontext().prec = need_prec
         pi_d = _cached_pi_decimal(need_prec + 12)
 
@@ -965,17 +1004,52 @@ def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=
         lam1_sq_f = min(float(_quad_dec(Y_work, [Decimal(x) for x in v])) for v in vr_Y)
         mu_sq_f = min(math.sqrt(3.0) / 2.0, lam1_sq_f)
 
-        if M_cheb % 2 != 0:
-            M_cheb += 1
+        if not isinstance(M_cheb, int) or isinstance(M_cheb, bool) or M_cheb < 2 or (M_cheb % 2) != 0:
+            raise ValueError("M_cheb must be an even integer >= 2")
         delta_floor = mu_sq_f / (1500.0 * (s + 2.0) * (2.0 * math.sqrt(2.0 * s) + 6.0) * (M_cheb ** 2) * (1 << (3 * s)))
         nodes = [r0 * math.cos((2 * k + 1) * math.pi / (2 * M_cheb)) for k in range(M_cheb)]
-        rnodes = [Decimal(str(round(nodes[k], 12))) for k in range(M_cheb)]
+        # Enforce B_draw >= ceil(2 log2 M) + 12 equivalent decimal precision so adjacent endpoint
+        # Chebyshev nodes (spacing ~ pi^2 / (4 M^2)) remain strictly pairwise distinct for ALL M_cheb.
+        ndig = max(12, math.ceil(2.0 * math.log10(max(2, M_cheb))) + 6)
+        q_step = Decimal(10) ** (-ndig)
+        rnodes = [Decimal(repr(nodes[k])).quantize(q_step) for k in range(M_cheb)]
+        if len(set(rnodes)) != M_cheb:
+            rnodes = [Decimal(repr(nodes[k])) for k in range(M_cheb)]
         wts = [float(w) for w in _barycentric_weights_at_zero_dec(rnodes)]
 
-        sig_X = 0.08 / math.sqrt(s)
-        sig_Y = 0.03 / (s + 2.0)
+        # Algorithm A.4 Table 5 certified perturbation scales (satisfy Invariant (i) &
+        # Appendix D.3(1) confinement across ALL ranks s >= 1)
+        sig_X = 1.0 / (4.0 * (2.0 * math.sqrt(2.0 * s) + 6.0))
+        sig_Y = 1.0 / (4.0 * (s + 2.0) * (2.0 * math.sqrt(2.0 * s) + 6.0))
         sig_u = math.sqrt(2.0) * sig_X
-        sig_w = 0.04 / (s + 4.0)
+        sig_w = sig_Y / math.sqrt(2.0)
+
+        def _sym_spec_norm(M_mat):
+            """Exact spectral norm ||M||_2 of a small symmetric float matrix via Jacobi rotation."""
+            A_loc = [list(row) for row in M_mat]
+            for _ in range(30 * s * s):
+                p, q, mx = 0, 1, 0.0
+                for i in range(s):
+                    for j in range(i + 1, s):
+                        v = abs(A_loc[i][j])
+                        if v > mx:
+                            mx, p, q = v, i, j
+                if mx <= 1e-14:
+                    break
+                app, aqq, apq = A_loc[p][p], A_loc[q][q], A_loc[p][q]
+                tau = (aqq - app) / (2.0 * apq)
+                t_val = (1.0 / (tau + math.hypot(1.0, tau))) if tau >= 0.0 else (-1.0 / (-tau + math.hypot(1.0, tau)))
+                c_val = 1.0 / math.hypot(1.0, t_val)
+                s_val = t_val * c_val
+                for k in range(s):
+                    if k != p and k != q:
+                        akp, akq = A_loc[k][p], A_loc[k][q]
+                        A_loc[k][p] = A_loc[p][k] = c_val * akp - s_val * akq
+                        A_loc[k][q] = A_loc[q][k] = s_val * akp + c_val * akq
+                A_loc[p][p] = app - t_val * apq
+                A_loc[q][q] = aqq + t_val * apq
+                A_loc[p][q] = A_loc[q][p] = 0.0
+            return max(abs(A_loc[i][i]) for i in range(s))
 
         def _lwt_mat_lw(A_m):
             tmp = [[sum(A_m[i][k] * L_W[k][j] for k in range(s)) for j in range(s)] for i in range(s)]
@@ -984,16 +1058,28 @@ def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=
         def _lwt_vec(a_v):
             return [sum(L_W[k][i] * a_v[k] for k in range(s)) for i in range(s)]
 
-        for _trial in range(8):
+        _trial = 0
+        while max_trials is None or _trial < max_trials:
+            _trial += 1
             A_X_f = make_goe_matrix(s, rng, sig_X)
             A_Y_f = make_goe_matrix(s, rng, sig_Y)
             a_u_f = [rng.gauss(0.0, sig_u) for _ in range(s)]
             a_w_f = [rng.gauss(0.0, sig_w) for _ in range(s)]
 
+            # Invariant (i) spectral & l2 norm bounds on the rounded draws
             A_X = [[Decimal(str(round(A_X_f[i][j], 8))) for j in range(s)] for i in range(s)]
             A_Y = [[Decimal(str(round(A_Y_f[i][j], 8))) for j in range(s)] for i in range(s)]
             a_u = [Decimal(str(round(x, 8))) for x in a_u_f]
             a_w = [Decimal(str(round(x, 8))) for x in a_w_f]
+
+            A_X_r = [[float(A_X[i][j]) for j in range(s)] for i in range(s)]
+            A_Y_r = [[float(A_Y[i][j]) for j in range(s)] for i in range(s)]
+            if _sym_spec_norm(A_X_r) > 0.25 or _sym_spec_norm(A_Y_r) > 0.25 / (s + 2.0):
+                continue
+            if math.sqrt(sum(float(x) ** 2 for x in a_u)) > (math.sqrt(s) + 6.0) * sig_u:
+                continue
+            if math.sqrt(sum(float(x) ** 2 for x in a_w)) > (math.sqrt(s) + 6.0) * sig_w:
+                continue
 
             DX = _lwt_mat_lw(A_X)
             DY = _lwt_mat_lw(A_Y)
@@ -1013,6 +1099,7 @@ def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=
             min_gap_z_all = float("inf")
             max_J_all = 0
             trial_ok = True
+            cur_step_ratio = 0.75
 
             for k in range(M_cheb):
                 zk = rnodes[k]
@@ -1030,8 +1117,9 @@ def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=
                 if gap_k < delta_floor:
                     trial_ok = False
                     break
-                min_gap_z_all = min(min_gap_z_all, gap_k)
-                J_k = max(4, math.ceil(math.log2(16.0 / gap_k)))
+                min_gap_z_all = min(min_gap_z_all, float(gap_k))
+                c_seed = 4.0 * s * math.log2(s + 2.0) + 16.0
+                J_k = max(4, math.ceil(math.log2(c_seed / float(gap_k))))
                 max_J_all = max(max_J_all, J_k)
 
                 qX_0 = [_quad_dec(Xk, v0_0[a]) for a in range(N2)]
@@ -1061,7 +1149,24 @@ def solve_shifted_zero_oracle(X_dec, Y_dec, u_dec, w_dec, rng, M_cheb=16, d_ord=
                     _c[j_lvl] = out_v
                     return out_v
 
-                hints_z, _ = stage1_shifted_circle_fft(d_z_k, d_0_k, top_eval_z, top_eval_0, J=J_k, d_ord=d_ord, ratio=0.75)
+                s1_ok_node = False
+                ratios_to_try = (0.75, 15.0 / 16.0) if cur_step_ratio < 0.85 else (15.0 / 16.0,)
+                for step_ratio in ratios_to_try:
+                    try:
+                        hints_z, _, bh_cert = stage1_shifted_circle_fft(
+                            d_z_k, d_0_k, top_eval_z, top_eval_0,
+                            J=J_k, d_ord=d_ord, ratio=step_ratio,
+                            return_cert=True, lam1_sq_cert=mu_sq_f,
+                        )
+                    except RuntimeError:
+                        continue
+                    if bh_cert.get("branch_closed", False):
+                        cur_step_ratio = step_ratio
+                        s1_ok_node = True
+                        break
+                if not s1_ok_node:
+                    trial_ok = False
+                    break
                 w_b = wts[k]
                 imag_ang = _dec_mod2_pi_float(zk * cent_imag_coeff)
                 imag_rot = cmath.exp(1j * imag_ang)
@@ -1101,16 +1206,62 @@ def brute_normalized_shifted_dec(X_dec, Y_dec, u_dec, w_dec):
     N2 = 1 << s
     old_p = getcontext().prec
     try:
-        diag_nz = [abs(Y_dec[i][i]) for i in range(s) if Y_dec[i][i] != 0]
-        exp_span = (max(d.adjusted() for d in diag_nz) - min(d.adjusted() for d in diag_nz)) if diag_nz else 0
-        getcontext().prec = max(old_p, exp_span + 60)
-        pi_d = _cached_pi_decimal(getcontext().prec + 12)
-        Yi = _mat_inv_dec(Y_dec)
-        t_dec = [-sum(Yi[i][j] * w_dec[j] for j in range(s)) for i in range(s)]
+        # Compute exact Fraction inverse of Y_dec and exact integer inverse of U_lll
+        # (eliminates Decimal under-sizing & InvalidOperation on sheared matrices like U=[[N,N+1],[N-1,N]]).
+        def _inv_frac_mat(M_fr):
+            n = len(M_fr)
+            aug = [list(M_fr[i]) + [Fraction(1 if i == j else 0) for j in range(n)] for i in range(n)]
+            for col in range(n):
+                piv = next((r for r in range(col, n) if aug[r][col] != 0), None)
+                if piv is None:
+                    raise ValueError("Singular matrix in exact Fraction inversion")
+                if piv != col:
+                    aug[col], aug[piv] = aug[piv], aug[col]
+                pv = aug[col][col]
+                aug[col] = [x / pv for x in aug[col]]
+                for r in range(n):
+                    if r != col and aug[r][col] != 0:
+                        f = aug[r][col]
+                        aug[r] = [aug[r][c] - f * aug[col][c] for c in range(2 * n)]
+            return [row[n:] for row in aug]
 
         _, _, _, _, U_lll, R_ch = coset_min_voronoi_d(Y_dec)
-        U_inv = _mat_inv_dec([[Decimal(x) for x in row] for row in U_lll])
-        U_inv_int = [[int(U_inv[i][j].to_integral_value()) for j in range(s)] for i in range(s)]
+        U_inv_fr = _inv_frac_mat([[Fraction(int(x)) for x in row] for row in U_lll])
+        U_inv_int = []
+        for i in range(s):
+            row_i = []
+            for j in range(s):
+                if U_inv_fr[i][j].denominator != 1:
+                    raise ValueError("Non-unimodular LLL transform U_lll")
+                row_i.append(int(U_inv_fr[i][j].numerator))
+            U_inv_int.append(row_i)
+        # Verify U_inv_int * U_lll == I exactly
+        for i in range(s):
+            for j in range(s):
+                if sum(U_inv_int[i][k] * int(U_lll[k][j]) for k in range(s)) != (1 if i == j else 0):
+                    raise ValueError("U_inv_int * U_lll != I")
+
+        Y_fr = [[Fraction(Y_dec[i][j]) for j in range(s)] for i in range(s)]
+        X_fr = [[Fraction(X_dec[i][j]) for j in range(s)] for i in range(s)]
+        u_fr = [Fraction(u_dec[i]) for i in range(s)]
+        Yi_fr = _inv_frac_mat(Y_fr)
+        w_fr = [Fraction(w_dec[i]) for i in range(s)]
+        t_fr = [-sum(Yi_fr[i][j] * w_fr[j] for j in range(s)) for i in range(s)]
+
+        all_nz = [abs(Y_dec[i][j]) for i in range(s) for j in range(s) if Y_dec[i][j] != 0]
+        all_nz += [abs(X_dec[i][j]) for i in range(s) for j in range(s) if X_dec[i][j] != 0]
+        all_nz += [abs(u_dec[i]) for i in range(s) if u_dec[i] != 0]
+        all_nz += [abs(w_dec[i]) for i in range(s) if w_dec[i] != 0]
+        exp_span = (max(d.adjusted() for d in all_nz) - min(d.adjusted() for d in all_nz)) if all_nz else 0
+        max_abs_exp = max((abs(d.adjusted()) for d in all_nz), default=0)
+        t_digits = max(
+            (max(len(str(abs(tf.numerator))), len(str(abs(tf.denominator)))) for tf in t_fr),
+            default=1,
+        )
+        u_digits = max((len(str(abs(int(x)))) for row in U_lll for x in row), default=1)
+        getcontext().prec = max(old_p, 2 * max_abs_exp + exp_span + 2 * u_digits + 2 * t_digits + 64)
+        pi_d = _cached_pi_decimal(getcontext().prec + 12)
+        t_dec = [Decimal(tf.numerator) / Decimal(tf.denominator) for tf in t_fr]
         prec_cur = getcontext().prec
         rel_prune = Decimal(10) ** (-max(12, prec_cur - 12))
         r00_sq = R_ch[0][0] * R_ch[0][0]
@@ -1173,8 +1324,18 @@ def brute_normalized_shifted_dec(X_dec, Y_dec, u_dec, w_dec):
                     ex = -pi_d * (q - d_a)
                     if ex < Decimal("-60"):
                         return
-                    ph = pi_d * (_quad_dec(X_dec, v) + Decimal(2) * sum(v[r] * u_dec[r] for r in range(s)))
-                    ph_f = float((ph / pi_d) % Decimal(2)) * math.pi
+                    v_fr = [Fraction(2 * n_orig[r] + ((a >> r) & 1), 2) for r in range(s)]
+                    ph_fr = Fraction(0)
+                    for r1 in range(s):
+                        vr1 = v_fr[r1]
+                        if vr1:
+                            ph_fr += X_fr[r1][r1] * vr1 * vr1 + 2 * vr1 * u_fr[r1]
+                            for r2 in range(r1 + 1, s):
+                                vr2 = v_fr[r2]
+                                if vr2:
+                                    ph_fr += 2 * X_fr[r1][r2] * vr1 * vr2
+                    q_mod = ph_fr.numerator // (2 * ph_fr.denominator)
+                    ph_f = float(ph_fr - 2 * q_mod) * math.pi
                     tot[0] += math.exp(float(ex)) * cmath.exp(1j * ph_f)
                     return
                 sh = sum(R_ch[i][j] * (Decimal(cur_y[j]) - c_red[j]) for j in range(i + 1, s))
@@ -1231,10 +1392,12 @@ def _jacobi_sym_eigh(M):
 # 1. Sec. 3-4 Thm 4.3(3) Shared-Arc Scalar Sign-Locking (d=1, N_fft=1) & Thm 3.2/4.3 Unified Solver
 # ==============================================================================
 def shared_arc_scalar_sign_lock(da_dec, qX_dec, J_lo, n_steps_ray=48, th1=0.75, th2=2.35):
-    """Thm 4.3(3) Shared-Arc Two-Ray Scalar Homotopy (d = 1, N_fft = 1, O(2^s) RAM).
+    """Fixed-ray d = 1 scalar sign-locking prototype witness (48 uniform steps/ray, 55-neper cutoff).
 
-    Steps tau from 2^{J_lo} down to 1 with W = 16 (ratio 15/16) along a single two-ray
+    Steps tau from 2^{J_lo} down to 1 with W = 16 (ratio 15/16) along a single fixed two-ray
     path 0 -> z_mid -> 1 strictly inside |h| <= 2, storing only unit-normalized scalar hints.
+    Distinct from Algorithm A.3's certified geometric-mesh arbitrary-B ball-arithmetic mode
+    (N_tot, p_fail, eta_geo, r_end, P_arc), which is implemented and verified in c_solver/.
     """
     N2 = len(da_dec)
     d_sin = math.sin(th2 - th1)
@@ -1259,12 +1422,16 @@ def shared_arc_scalar_sign_lock(da_dec, qX_dec, J_lo, n_steps_ray=48, th1=0.75, 
     taus = [(1.0 - eta) ** (m - K) for m in range(K + 1)]
     taus[-1] = 1.0
 
-    def _unit_hint(z):
+    def _unit_hint(z, m_min=1e-12):
         az = abs(z)
-        return (z / az) if az > 0.0 else (1.0 + 0j)
+        if az < m_min:
+            raise ValueError(f"Shared-Arc modulus guard violated: |w|={az:.3e} < {m_min:.3e}")
+        return z / az
 
     hints = [[_unit_hint(z) for z in top_seed(j)] for j in range(J_lo + 1)]
     min_step_mod = float("inf")
+    m_min_guard = 1e-12
+    cos_min_guard = 0.75
 
     for step_idx in range(K):
         t_cur, t_nxt = taus[step_idx], taus[step_idx + 1]
@@ -1282,17 +1449,33 @@ def shared_arc_scalar_sign_lock(da_dec, qX_dec, J_lo, n_steps_ray=48, th1=0.75, 
                     acc = 0j
                     for c in range(N2):
                         gap = float(da_dec[a ^ c] + da_dec[c] - da_a)
+                        if gap < -1e-12:
+                            raise ValueError(
+                                f"Negative doubling gap {gap:.6g} violates Voronoi subadditivity (a={a}, c={c})"
+                            )
                         ex_re = -math.pi * sc2 * tau_c.real * gap
                         if ex_re < -55.0:
                             continue
                         acc += cmath.exp(-math.pi * sc2 * tau_c * gap) * g_above[a ^ c] * g_above[c]
                     r_val = cmath.sqrt(acc)
-                    if r_val.real * cur_hints[j][a].real + r_val.imag * cur_hints[j][a].imag < 0.0:
+                    ar = abs(r_val)
+                    if ar < m_min_guard:
+                        raise ValueError(
+                            f"Shared-Arc Step-3 modulus guard failed (step={step_idx}, j={j}, a={a}): |w|={ar:.3e}"
+                        )
+                    h_prev = cur_hints[j][a]
+                    dot = r_val.real * h_prev.real + r_val.imag * h_prev.imag
+                    if dot < 0.0:
                         r_val = -r_val
+                        dot = -dot
+                    if dot < cos_min_guard * ar * abs(h_prev):
+                        raise ValueError(
+                            f"Shared-Arc Step-3 cosine guard failed (step={step_idx}, j={j}, a={a}): cos={dot / (ar * abs(h_prev)):.4f} < {cos_min_guard}"
+                        )
                     g_cur[a] = r_val
-                    if abs(r_val) < min_step_mod:
-                        min_step_mod = abs(r_val)
-                cur_hints[j] = [_unit_hint(z) for z in g_cur]
+                    if ar < min_step_mod:
+                        min_step_mod = ar
+                cur_hints[j] = [_unit_hint(z, m_min_guard) for z in g_cur]
                 g_above = g_cur
         hints = cur_hints
     return hints, min_step_mod

@@ -196,7 +196,7 @@ static int extract_circle_sqrt_certified(
     double r_hi,
     double r_lo,
     double R_an,
-    double log2_M_G_an,
+    const arb_t M_G_an_arb,       /* Pure-Arb certified upper bound on |G| on |h| <= R_an */
     int is_passive,
     slong d_ord,
     slong d_G,
@@ -482,69 +482,97 @@ static int extract_circle_sqrt_certified(
                     }
                     acb_clear(e_k);
 
-                    /* Analytic outer-circle Cauchy tail eps_tail on |h| <= r_star:
-                     *   M_G_outer = max(2^{log2_M_G_an}, max_q |G_circ_hi[q]|)
+                    /* Analytic outer-circle Cauchy tail eps_tail on |h| <= r_star (pure Arb):
+                     *   M_G_outer = max(M_G_an_arb, max_q |G_circ_hi[q]|)
                      *   eps_tail = M_G_outer * ((r_star/R_an)^d_G / (1 - r_star/R_an)
                      *                         + (r_hi/R_an)^N_fft / (1 - r_hi/R_an)) */
-                    arb_t M_G_out, q_an, q_hi, eps_tr, eps_al, eps_tail, eps_tot, M_tot;
-                    arb_init(M_G_out); arb_init(q_an); arb_init(q_hi);
-                    arb_init(eps_tr); arb_init(eps_al); arb_init(eps_tail);
+                    arb_t M_G_out, R_an_a, q_an, q_hi, one_m_q, eps_tr, eps_al, eps_tail, eps_tot, M_tot;
+                    arb_init(M_G_out); arb_init(R_an_a); arb_init(q_an); arb_init(q_hi);
+                    arb_init(one_m_q); arb_init(eps_tr); arb_init(eps_al); arb_init(eps_tail);
                     arb_init(eps_tot); arb_init(M_tot);
 
-                    arb_set_si(M_G_out, 1);
-                    arb_mul_2exp_si(M_G_out, M_G_out, (slong)ceil(log2_M_G_an) + 1);
+                    arb_set(M_G_out, M_G_an_arb);
                     for (slong q = 0; q < N_fft; q++) {
                         acb_abs(abs_t, G_circ_hi + q, prec);
                         arb_max(M_G_out, M_G_out, abs_t, prec);
                     }
 
-                    arb_set_d(q_an, r_star / R_an);
+                    arb_set_d(R_an_a, R_an);
+                    arb_div(q_an, r_star_a, R_an_a, prec);
                     arb_pow_ui(eps_tr, q_an, (ulong)d_G, prec);
-                    arb_set_d(abs_t, 1.0 - r_star / R_an);
-                    arb_div(eps_tr, eps_tr, abs_t, prec);
+                    arb_one(one_m_q);
+                    arb_sub(one_m_q, one_m_q, q_an, prec);
+                    arb_div(eps_tr, eps_tr, one_m_q, prec);
 
-                    arb_set_d(q_hi, r_hi / R_an);
+                    arb_div(q_hi, r_hi_a, R_an_a, prec);
                     arb_pow_ui(eps_al, q_hi, (ulong)N_fft, prec);
-                    arb_set_d(abs_t, 1.0 - r_hi / R_an);
-                    arb_div(eps_al, eps_al, abs_t, prec);
+                    arb_one(one_m_q);
+                    arb_sub(one_m_q, one_m_q, eps_al, prec);
+                    if (!arb_is_positive(one_m_q)) {
+                        arb_pos_inf(eps_al);
+                    } else {
+                        arb_div(eps_al, eps_al, one_m_q, prec);
+                        arb_one(one_m_q);
+                        arb_sub(one_m_q, one_m_q, q_hi, prec);
+                        if (!arb_is_positive(one_m_q)) arb_pos_inf(eps_al);
+                        else arb_div(eps_al, eps_al, one_m_q, prec);
+                    }
 
                     arb_add(eps_tail, eps_tr, eps_al, prec);
                     arb_mul(eps_tail, eps_tail, M_G_out, prec);
+                    arb_clear(R_an_a); arb_clear(one_m_q);
 
-                    /* Add exact Parseval + Cauchy-Schwarz sample-noise propagation from incoming eta_G:
+                    /* Add exact Parseval + Cauchy-Schwarz sample-noise propagation from incoming eta_G (pure Arb):
                      * For e_q = G_mid_hi[q] - G(r_hi * omega^q) with |e_q| <= eta_G and d_G <= N_fft,
                      * Parseval on the N_fft-th roots of unity gives for ALL |h| <= r_star <= r_hi:
                      *   |P_{G_mid}(h) - P_{G_exact}(h)| <= eta_G * sqrt(min(d_G, 1 / (1 - (r_star/r_hi)^2))). */
                     arb_t eta_G_prop;
                     arb_init(eta_G_prop);
                     {
-                        double rho = r_star / r_hi;
-                        double factor_sq = (double)d_G;
-                        if (rho < 1.0 - 1e-12) {
-                            double geom_sq = 1.0 / (1.0 - rho * rho);
-                            if (geom_sq < factor_sq) factor_sq = geom_sq;
+                        arb_t rho_a, rho_sq, denom_g, geom_sq, fac_sq;
+                        arb_init(rho_a); arb_init(rho_sq); arb_init(denom_g);
+                        arb_init(geom_sq); arb_init(fac_sq);
+                        arb_set_si(fac_sq, d_G);
+                        arb_div(rho_a, r_star_a, r_hi_a, prec);
+                        arb_sqr(rho_sq, rho_a, prec);
+                        arb_one(denom_g);
+                        arb_sub(denom_g, denom_g, rho_sq, prec);
+                        if (arb_is_positive(denom_g)) {
+                            arb_inv(geom_sq, denom_g, prec);
+                            arb_min(fac_sq, fac_sq, geom_sq, prec);
                         }
-                        arb_set_d(abs_t, sqrt(factor_sq) * (1.0 + 1e-12));
+                        arb_sqrt(abs_t, fac_sq, prec);
                         arb_mul(eta_G_prop, eta_G_arb, abs_t, prec);
+                        arb_clear(rho_a); arb_clear(rho_sq); arb_clear(denom_g);
+                        arb_clear(geom_sq); arb_clear(fac_sq);
                     }
 
-                    arb_add(eps_tot, res_sup, eps_tail, prec);
-                    arb_add(eps_tot, eps_tot, eta_G_prop, prec);
-                    arb_add(M_tot, g_l1, eps_tail, prec);
-                    arb_add(M_tot, M_tot, eta_G_prop, prec);
+                    arb_t G_enc_err;
+                    arb_init(G_enc_err);
+                    arb_add(G_enc_err, eps_tail, eta_G_prop, prec);
+
+                    arb_add(eps_tot, res_sup, G_enc_err, prec);
+                    arb_add(M_tot, g_l1, G_enc_err, prec);
                     arb_sqrt(M_tot, M_tot, prec);
                     arb_add(M_tot, M_tot, p_l1, prec);
                     arb_clear(eta_G_prop);
 
-                    /* Certified lower bounds m_0 <= |p(0) + g(0)| and m_1 <= |g(1)| */
-                    acb_t g0_r, g1_r, g1_val, one_c, sum_0;
-                    acb_init(g0_r); acb_init(g1_r); acb_init(g1_val);
+                    /* Certified lower bounds m_0 <= |p(0) + g(0)| and m_1 <= |g(1)|
+                     * using rigorous enclosures G_poly(0) +- G_enc_err and G_poly(1) +- G_enc_err */
+                    acb_t g0_r, g1_r, g0_enc, g1_val, one_c, sum_0;
+                    acb_init(g0_r); acb_init(g1_r); acb_init(g0_enc); acb_init(g1_val);
                     acb_init(one_c); acb_init(sum_0);
+                    acb_set(g0_enc, G_poly + 0);
+                    acb_add_error_arb(g0_enc, G_enc_err);
                     acb_one(one_c);
                     _acb_poly_evaluate(g1_val, G_poly, d_G, one_c, prec);
+                    acb_add_error_arb(g1_val, G_enc_err);
+                    arb_clear(G_enc_err);
 
-                    int roots_ok = acb_sqrt_locked_step(g0_r, G_poly + 0, sign0, NULL, prec) &&
+                    int roots_ok = acb_is_finite(g0_enc) && acb_is_finite(g1_val) &&
+                                   acb_sqrt_locked_step(g0_r, g0_enc, sign0, NULL, prec) &&
                                    acb_sqrt_locked_step(g1_r, g1_val, val_at_1, NULL, prec);
+                    acb_clear(g0_enc);
 
                     arb_t m0, m1, bh_lhs, bh_rhs, bh_ratio;
                     arb_init(m0); arb_init(m1); arb_init(bh_lhs); arb_init(bh_rhs); arb_init(bh_ratio);
@@ -594,28 +622,32 @@ static int extract_circle_sqrt_certified(
                                 arb_div(bh_ratio, bh_lhs, bh_rhs, prec);
                                 bh_ok = arb_lt(bh_lhs, bh_rhs);
                             } else if (is_passive || L_j < 1e-12) {
-                                /* Passive level: |p + g| >= (1/2) m0 everywhere on |h| <= r_* */
-                                arb_mul_2exp_si(bh_lhs, eps_tot, 1);
-                                arb_div(bh_lhs, bh_lhs, m0, prec);
-                                arb_div(bh_ratio, bh_lhs, bh_rhs, prec);
-                                bh_ok = arb_lt(bh_lhs, bh_rhs);
+                                /* Fail closed: without Rouche disk zero-freeness or positive annulus
+                                 * width (r_star > r_lo), no Blaschke-Harnack disk bound is certified. */
+                                bh_ok = 0;
                             } else {
-                                /* General active level Blaschke-Harnack:
+                                /* General active level Blaschke-Harnack (pure Arb exponent):
                                  * sup_{|h|<=r_lo} |p - g| <= (eps_tot / M_tot) * (M_tot / m0)^{E_j} */
-                                arb_t rat_m, exp_e, pow_m, one_a;
+                                arb_t rat_m, exp_e, pow_m, one_a, r_lo_e, num_e, den_e;
                                 arb_init(rat_m); arb_init(exp_e); arb_init(pow_m); arb_init(one_a);
+                                arb_init(r_lo_e); arb_init(num_e); arb_init(den_e);
                                 arb_one(one_a);
                                 arb_div(rat_m, M_tot, m0, prec);
                                 arb_max(rat_m, rat_m, one_a, prec);
 
-                                double ej = (r_star + r_lo) / (r_star - r_lo);
-                                arb_set_d(exp_e, ej);
-                                arb_pow(pow_m, rat_m, exp_e, prec);
-                                arb_div(bh_lhs, eps_tot, M_tot, prec);
-                                arb_mul(bh_lhs, bh_lhs, pow_m, prec);
-                                arb_div(bh_ratio, bh_lhs, bh_rhs, prec);
-                                bh_ok = arb_lt(bh_lhs, bh_rhs);
+                                arb_set_d(r_lo_e, r_lo);
+                                arb_add(num_e, r_star_a, r_lo_e, prec);
+                                arb_sub(den_e, r_star_a, r_lo_e, prec);
+                                if (arb_is_positive(den_e)) {
+                                    arb_div(exp_e, num_e, den_e, prec);
+                                    arb_pow(pow_m, rat_m, exp_e, prec);
+                                    arb_div(bh_lhs, eps_tot, M_tot, prec);
+                                    arb_mul(bh_lhs, bh_lhs, pow_m, prec);
+                                    arb_div(bh_ratio, bh_lhs, bh_rhs, prec);
+                                    bh_ok = arb_lt(bh_lhs, bh_rhs);
+                                }
                                 arb_clear(rat_m); arb_clear(exp_e); arb_clear(pow_m); arb_clear(one_a);
+                                arb_clear(r_lo_e); arb_clear(num_e); arb_clear(den_e);
                             }
                             arb_clear(m_p);
 
@@ -764,20 +796,29 @@ int theta_stage1_circle_sign_lock(
     theta_stage1_cert_t *cert,
     theta_doubling_stats_t *stats)
 {
+    if (nv == NULL || hints_0_out == NULL || nv->s < 1 || nv->s > THETA_MAX_RANK ||
+        J_seed < 0 || J_seed >= 1020 || P_sign < 1 || P_sign > THETA_MAX_PREC_BITS)
+        return -1;
     const slong s = nv->s;
     const slong n_cosets = nv->n_cosets;
+    if (n_cosets != (WORD(1) << s)) return -1;
     const int is_shifted = (hints_z_out != NULL && u_k != NULL);
 
     if (J_init < J_seed) J_init = J_seed;
-    slong log2_N = 0;
-    while ((WORD(1) << log2_N) < N_fft) log2_N++;
+    if (J_init > 2048) return -1;
+    if (N_fft < 16) N_fft = 16;
+    if (N_fft > (WORD(1) << 24)) return -1;
+    slong log2_N = 4;
+    while (log2_N < 24 && (WORD(1) << log2_N) < N_fft) log2_N++;
     N_fft = WORD(1) << log2_N;
     /* Use full half-spectrum for p(h) (2*d_ord <= N_fft) and full non-aliased spectrum for P_G(h):
      * maximizes polynomial truncation accuracy at the exact same FFT size N_fft! */
     if (d_ord < N_fft / 2 - 2) d_ord = N_fft / 2 - 2;
     if (d_ord < 4) d_ord = 4;
+    if (d_ord > N_fft / 2) d_ord = N_fft / 2;
     slong d_G = N_fft - 4;
     if (d_G < 2 * d_ord) d_G = (2 * d_ord < N_fft) ? (2 * d_ord) : (N_fft - 1);
+    if (d_G >= N_fft) d_G = N_fft - 1;
 
     /* Precompute exact rational leading phases qX0[a] and qXz[a] */
     fmpq *qX0 = _fmpq_vec_init(n_cosets);
@@ -805,17 +846,17 @@ int theta_stage1_circle_sign_lock(
         if (fmpq_cmp(c, lam1_sq) < 0) fmpq_set(lam1_sq, c);
         fmpq_clear(c);
     }
-    arb_t l1_a;
-    arb_init(l1_a);
-    arb_set_fmpq(l1_a, lam1_sq, 64);
-    double lam1_sq_d = arf_get_d(arb_midref(l1_a), ARF_RND_DOWN);
-    arb_clear(l1_a);
-
     /* Adaptive per-step homotopy from tau_0 = 2^{J_seed} down to 1.0:
      * Try eta in {1/4, 1/8, 1/16} (and 1/2 when tau_cur >= 4.0); accept a step iff EVERY
      * level and coset passes the exact Arb Blaschke-Harnack certificate on |h| <= R_an = 0.90/eta.
      * On failure, shrink eta -> eta/2 from the same tau_cur without losing certified hints. */
     double *r_out = (double *)malloc((size_t)(J_init + 2) * sizeof(double));
+    if (!r_out) {
+        fmpq_clear(lam1_sq);
+        _fmpq_vec_clear(qX0, n_cosets);
+        if (qXz) _fmpq_vec_clear(qXz, n_cosets);
+        return -5;
+    }
     slong n_act = (J_seed > 0) ? (J_seed + 1) : 1;
 
     /* Precompute DFT plan and unit circle e^{2*pi*i*q/N_fft} */
@@ -903,6 +944,7 @@ int theta_stage1_circle_sign_lock(
 
             double tau_nxt = tau_cur * (1.0 - eta);
             if (tau_nxt < 1.0) tau_nxt = 1.0;
+            if (!isfinite(tau_nxt)) { all_ok = 0; break; }
             double dt = tau_nxt - tau_cur;
 
             slong j_top = J_init - (slong)floor(log2(tau_nxt > 1.0 ? tau_nxt : 1.0)) + 1;
@@ -917,11 +959,14 @@ int theta_stage1_circle_sign_lock(
             /* Initialize top circle at j = j_top from unique-minimizer leading terms + certified tail */
             acb_ptr lead_0 = _acb_vec_init(n_cosets);
             eval_leading_vec(lead_0, qX0, n_cosets, j_top, 0, P_sign);
-            arb_t tail_top;
-            arb_init(tail_top);
-            double tau_min_circ = tau_cur + dt * r_out[j_top];
-            if (tau_min_circ <= 0.05 * tau_cur) tau_min_circ = 0.05 * tau_cur;
-            theta_top_tail_bound(tail_top, s, j_top, tau_min_circ, nv->gap_0, lam1_sq, P_sign);
+            arb_t tail_top, tau_min_a, r_a, dt_a;
+            arb_init(tail_top); arb_init(tau_min_a); arb_init(r_a); arb_init(dt_a);
+            arb_set_d(tau_min_a, tau_cur);
+            arb_set_d(dt_a, fabs(dt));
+            arb_set_d(r_a, r_out[j_top]);
+            arb_mul(r_a, dt_a, r_a, 96);
+            arb_sub(tau_min_a, tau_min_a, r_a, 96);
+            theta_top_tail_bound_arb(tail_top, s, j_top, tau_min_a, nv->gap_0, lam1_sq, P_sign);
             for (slong a = 0; a < n_cosets; a++) {
                 acb_add_error_arb(lead_0 + a, tail_top);
                 for (slong q = 0; q < N_fft; q++)
@@ -932,7 +977,7 @@ int theta_stage1_circle_sign_lock(
             if (is_shifted) {
                 acb_ptr lead_z = _acb_vec_init(n_cosets);
                 eval_leading_vec(lead_z, qXz, n_cosets, j_top, 1, P_sign);
-                theta_top_tail_bound(tail_top, s, j_top, tau_min_circ, nv->gap_z, lam1_sq, P_sign);
+                theta_top_tail_bound_arb(tail_top, s, j_top, tau_min_a, nv->gap_z, lam1_sq, P_sign);
                 for (slong a = 0; a < n_cosets; a++) {
                     acb_add_error_arb(lead_z + a, tail_top);
                     for (slong q = 0; q < N_fft; q++)
@@ -940,7 +985,7 @@ int theta_stage1_circle_sign_lock(
                 }
                 _acb_vec_clear(lead_z, n_cosets);
             }
-            arb_clear(tail_top);
+            arb_clear(tail_top); arb_clear(tau_min_a); arb_clear(r_a); arb_clear(dt_a);
 
             for (slong j = j_top; j <= J_init; j++) {
                 eval_leading_vec(trial_hints_0 + j * n_cosets, qX0, n_cosets, j, 0, P_sign);
@@ -970,12 +1015,36 @@ int theta_stage1_circle_sign_lock(
                 }
                 arb_clear(tcur_a); arb_clear(dt_a); arb_clear(rhi_a); arb_clear(dt_rhi);
 
-                double scale_an = 0.10 * ldexp(tau_cur, (int)j) * lam1_sq_d;
-                double log2_M_G_an = 2.0 * theta_shell_log2_E(s, scale_an);
+                arb_t M_G_an_arb;
+                arb_init(M_G_an_arb);
+                {
+                    /* Pure-Arb certified outer-disk majorant on |h| <= R_an:
+                     * Re(tau(h)) >= tau_cur - |dt| * R_an = tau_cur * (1 - R_an / W) = 0.10 * tau_cur */
+                    arb_t scale_an_a, l1_a, E_an_a, tcur_m, dt_m, ran_m;
+                    arb_init(scale_an_a); arb_init(l1_a); arb_init(E_an_a);
+                    arb_init(tcur_m); arb_init(dt_m); arb_init(ran_m);
+                    arb_set_d(tcur_m, tau_cur);
+                    arb_set_d(dt_m, fabs(dt));
+                    arb_set_d(ran_m, R_an);
+                    arb_mul(ran_m, dt_m, ran_m, 128);
+                    arb_sub(scale_an_a, tcur_m, ran_m, 128);
+                    arb_set_fmpq(l1_a, lam1_sq, 128);
+                    arb_mul(scale_an_a, scale_an_a, l1_a, 128);
+                    arb_mul_2exp_si(scale_an_a, scale_an_a, j);
+                    theta_shell_E_ub_arb(E_an_a, s, scale_an_a, 128);
+                    arb_sqr(M_G_an_arb, E_an_a, 128);
+                    arf_t ub_m; arf_init(ub_m);
+                    arb_get_ubound_arf(ub_m, M_G_an_arb, 128);
+                    arb_set_arf(M_G_an_arb, ub_m);
+                    arf_clear(ub_m);
+                    arb_clear(scale_an_a); arb_clear(l1_a); arb_clear(E_an_a);
+                    arb_clear(tcur_m); arb_clear(dt_m); arb_clear(ran_m);
+                }
 
                 if (theta_doubling_step_batch(
                         G_circ_0, cur_circ_0, NULL, nv->d0, NULL, nv->d_max_0,
                         tau_c_vec, s, N_fft, P_sign, L_bits, B_bits, 1, stats) != 0) {
+                    arb_clear(M_G_an_arb);
                     step_ok = 0;
                     break;
                 }
@@ -983,6 +1052,7 @@ int theta_stage1_circle_sign_lock(
                     if (theta_doubling_step_batch(
                             G_circ_z, cur_circ_0, cur_circ_z, nv->d0, nv->dz, nv->d_max_z,
                             tau_c_vec, s, N_fft, P_sign, L_bits, B_bits, 1, stats) != 0) {
+                        arb_clear(M_G_an_arb);
                         step_ok = 0;
                         break;
                     }
@@ -1005,11 +1075,16 @@ int theta_stage1_circle_sign_lock(
                      * tail below 2^{-P_sign} on the entire disk |h| <= r_lo, then g_{j,a}(h)
                      * = s_{j,a} +/- tail_a everywhere on |h| <= r_lo with ZERO DFTs/sqrts! */
                     {
-                        double tau_min_lo = tau_cur + dt * r_lo;
-                        if (tau_min_lo > 0.05 * tau_cur) {
-                            arb_t tail_a, lim_p;
-                            arb_init(tail_a); arb_init(lim_p);
-                            theta_top_tail_bound(tail_a, s, j, tau_min_lo, nv->gap_0_per_coset + a, lam1_sq, P_sign);
+                        arb_t tlo_a, d_a, r_a, tail_a, lim_p;
+                        arb_init(tlo_a); arb_init(d_a); arb_init(r_a);
+                        arb_init(tail_a); arb_init(lim_p);
+                        arb_set_d(tlo_a, tau_cur);
+                        arb_set_d(d_a, fabs(dt));
+                        arb_set_d(r_a, r_lo);
+                        arb_mul(r_a, d_a, r_a, 96);
+                        arb_sub(tlo_a, tlo_a, r_a, 96);
+                        if (arb_is_positive(tlo_a)) {
+                            theta_top_tail_bound_arb(tail_a, s, j, tlo_a, nv->gap_0_per_coset + a, lam1_sq, P_sign);
                             arb_one(lim_p);
                             arb_mul_2exp_si(lim_p, lim_p, -P_sign);
                             if (arb_lt(tail_a, lim_p)) {
@@ -1029,52 +1104,15 @@ int theta_stage1_circle_sign_lock(
                                 acb_clear(s_lead);
                                 fast_done_0 = 1;
                             }
-                            arb_clear(tail_a); arb_clear(lim_p);
                         }
+                        arb_clear(tlo_a); arb_clear(d_a); arb_clear(r_a);
+                        arb_clear(tail_a); arb_clear(lim_p);
                     }
-                    if (!fast_done_0 && is_passive) {
-                        acb_t s_lead, s_sq, diff_g;
-                        arb_t ad, as2, lim_q;
-                        acb_init(s_lead); acb_init(s_sq); acb_init(diff_g);
-                        arb_init(ad); arb_init(as2); arb_init(lim_q);
-                        if (a == 0) acb_one(s_lead);
-                        else {
-                            eval_exp_i_pi_pow2_fmpq(s_lead, qX0 + a, j, P_sign);
-                            acb_mul_2exp_si(s_lead, s_lead, 1);
-                        }
-                        acb_sqr(s_sq, s_lead, P_sign);
-                        acb_abs(as2, s_sq, P_sign);
-                        arb_mul_2exp_si(lim_q, as2, -2);
-                        int r_ok = 1;
-                        for (slong q = 0; q < N_fft; q++) {
-                            acb_sub(diff_g, G_circ_0 + a * N_fft + q, s_sq, P_sign);
-                            acb_abs(ad, diff_g, P_sign);
-                            if (!arb_lt(ad, lim_q)) { r_ok = 0; break; }
-                        }
-                        if (r_ok) {
-                            for (slong q = 0; q < N_fft; q++) {
-                                if (!acb_sqrt_locked_step(nxt_circ_0 + a * N_fft + q,
-                                                          G_circ_0 + a * N_fft + q,
-                                                          s_lead, NULL, P_sign)) {
-                                    r_ok = 0; break;
-                                }
-                            }
-                        }
-                        if (r_ok) {
-                            acb_set(trial_hints_0 + j * n_cosets + a, s_lead);
-                            mag_zero(arb_radref(acb_realref(trial_hints_0 + j * n_cosets + a)));
-                            mag_zero(arb_radref(acb_imagref(trial_hints_0 + j * n_cosets + a)));
-                            fast_done_0 = 1;
-                        }
-                        acb_clear(s_lead); acb_clear(s_sq); acb_clear(diff_g);
-                        arb_clear(ad); arb_clear(as2); arb_clear(lim_q);
-                    }
-
                     if (!fast_done_0) {
                         int rc_ex = extract_circle_sqrt_certified(
                                 nxt_circ_0 + a * N_fft, new_hint,
                                 G_circ_0 + a * N_fft, trial_hints_0 + j * n_cosets + a,
-                                r_hi, r_lo, R_an, log2_M_G_an, is_passive,
+                                r_hi, r_lo, R_an, M_G_an_arb, is_passive,
                                 d_ord, d_G, N_fft, dft_plan, P_sign,
                                 &loc_bh, &loc_st);
                         if (rc_ex != 0) {
@@ -1091,11 +1129,16 @@ int theta_stage1_circle_sign_lock(
                     if (is_shifted) {
                         int fast_done_z = 0;
                         {
-                            double tau_min_lo = tau_cur + dt * r_lo;
-                            if (tau_min_lo > 0.05 * tau_cur) {
-                                arb_t tail_a, lim_p;
-                                arb_init(tail_a); arb_init(lim_p);
-                                theta_top_tail_bound(tail_a, s, j, tau_min_lo, nv->gap_z_per_coset + a, lam1_sq, P_sign);
+                            arb_t tlo_a, d_a, r_a, tail_a, lim_p;
+                            arb_init(tlo_a); arb_init(d_a); arb_init(r_a);
+                            arb_init(tail_a); arb_init(lim_p);
+                            arb_set_d(tlo_a, tau_cur);
+                            arb_set_d(d_a, fabs(dt));
+                            arb_set_d(r_a, r_lo);
+                            arb_mul(r_a, d_a, r_a, 96);
+                            arb_sub(tlo_a, tlo_a, r_a, 96);
+                            if (arb_is_positive(tlo_a)) {
+                                theta_top_tail_bound_arb(tail_a, s, j, tlo_a, nv->gap_z_per_coset + a, lam1_sq, P_sign);
                                 arb_one(lim_p);
                                 arb_mul_2exp_si(lim_p, lim_p, -P_sign);
                                 if (arb_lt(tail_a, lim_p)) {
@@ -1111,47 +1154,15 @@ int theta_stage1_circle_sign_lock(
                                     acb_clear(s_lead);
                                     fast_done_z = 1;
                                 }
-                                arb_clear(tail_a); arb_clear(lim_p);
                             }
-                        }
-                        if (!fast_done_z && is_passive) {
-                            acb_t s_lead, s_sq, diff_g;
-                            arb_t ad, as2, lim_q;
-                            acb_init(s_lead); acb_init(s_sq); acb_init(diff_g);
-                            arb_init(ad); arb_init(as2); arb_init(lim_q);
-                            eval_exp_i_pi_pow2_fmpq(s_lead, qXz + a, j, P_sign);
-                            acb_sqr(s_sq, s_lead, P_sign);
-                            acb_abs(as2, s_sq, P_sign);
-                            arb_mul_2exp_si(lim_q, as2, -2);
-                            int r_ok = 1;
-                            for (slong q = 0; q < N_fft; q++) {
-                                acb_sub(diff_g, G_circ_z + a * N_fft + q, s_sq, P_sign);
-                                acb_abs(ad, diff_g, P_sign);
-                                if (!arb_lt(ad, lim_q)) { r_ok = 0; break; }
-                            }
-                            if (r_ok) {
-                                for (slong q = 0; q < N_fft; q++) {
-                                    if (!acb_sqrt_locked_step(nxt_circ_z + a * N_fft + q,
-                                                              G_circ_z + a * N_fft + q,
-                                                              s_lead, NULL, P_sign)) {
-                                        r_ok = 0; break;
-                                    }
-                                }
-                            }
-                            if (r_ok) {
-                                acb_set(trial_hints_z + j * n_cosets + a, s_lead);
-                                mag_zero(arb_radref(acb_realref(trial_hints_z + j * n_cosets + a)));
-                                mag_zero(arb_radref(acb_imagref(trial_hints_z + j * n_cosets + a)));
-                                fast_done_z = 1;
-                            }
-                            acb_clear(s_lead); acb_clear(s_sq); acb_clear(diff_g);
-                            arb_clear(ad); arb_clear(as2); arb_clear(lim_q);
+                            arb_clear(tlo_a); arb_clear(d_a); arb_clear(r_a);
+                            arb_clear(tail_a); arb_clear(lim_p);
                         }
                         if (!fast_done_z) {
                             int rc_ex = extract_circle_sqrt_certified(
                                     nxt_circ_z + a * N_fft, new_hint,
                                     G_circ_z + a * N_fft, trial_hints_z + j * n_cosets + a,
-                                    r_hi, r_lo, R_an, log2_M_G_an, is_passive,
+                                    r_hi, r_lo, R_an, M_G_an_arb, is_passive,
                                     d_ord, d_G, N_fft, dft_plan, P_sign,
                                     &loc_bh, &loc_st);
                             if (rc_ex != 0) {
@@ -1178,6 +1189,7 @@ int theta_stage1_circle_sign_lock(
                 if (is_shifted) {
                     tmp_p = cur_circ_z; cur_circ_z = nxt_circ_z; nxt_circ_z = tmp_p;
                 }
+                arb_clear(M_G_an_arb);
             }
 
             if (step_ok) {
@@ -1228,6 +1240,7 @@ int theta_stage1_circle_sign_lock(
         size_t limbs = (size_t)((P_sign + 63) / 64);
         size_t acb_bytes = sizeof(acb_struct) + 2 * limbs * sizeof(mp_limb_t);
         size_t n_tables = is_shifted ? 2 : 1;
+        size_t h_init_len = (size_t)(J_init + 1) * (size_t)n_cosets;
         cert->inv3_certified = all_ok;
         cert->K_steps = K;
         cert->J_seed = J_seed;
@@ -1236,7 +1249,10 @@ int theta_stage1_circle_sign_lock(
         cert->d_ord = d_ord;
         cert->N_fft = N_fft;
         cert->arc_evals = 0;
-        cert->stage1_buf_bytes = n_tables * 3 * (size_t)n_cosets * (size_t)N_fft * acb_bytes
+        /* Live Stage-1 working allocations (before external GMP limb overhead):
+         * 3 circle vectors (cur/nxt/G) + 2 hint arrays (hints/trial_hints) + circle/DFT nodes. */
+        cert->stage1_buf_bytes = n_tables * (3 * (size_t)n_cosets * (size_t)N_fft * acb_bytes
+                                           + 2 * h_init_len * acb_bytes)
                                  + 8 * (size_t)N_fft * acb_bytes;
         cert->max_bh_ratio = max_bh_ratio;
         cert->max_step_ratio = max_step_ratio;

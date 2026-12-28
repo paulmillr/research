@@ -28,9 +28,9 @@ from typing import Any, Sequence
 MODE_DEFAULT = 0          # Full Alg. A.4 zero-error Las Vegas (Single-Circle Stream-PC)
 MODE_STRICT_DAG = 1       # Alg. A.4 with classic Alg. A.2 Circle-FFT
 MODE_DIRECT = 2           # Thm 4.3(2) direct tie-free fast path (falls back to Alg. A.4)
-MODE_SHARED_ARC = 4       # Alg. A.3 Shared-Arc d=1 RAM-compression mode
 MODE_STREAM_PC = 5        # Single-Circle Streaming Poisson-Cauchy zero-error LV (direct first)
 MODE_CIRCLE_FFT = 6       # Classic Alg. A.2 Circle-FFT
+MODE_AUX_SHIFT = 8        # Alg. A.5 (Thm 4.5) M=1 six-point auxiliary shift z_t + W_unit
 
 
 def _to_rat_bytes(val: int | Fraction | str) -> bytes:
@@ -41,8 +41,21 @@ def _to_rat_bytes(val: int | Fraction | str) -> bytes:
     if isinstance(val, Fraction):
         return f"{val.numerator}/{val.denominator}".encode("ascii")
     if isinstance(val, str):
-        return val.strip().encode("ascii")
+        s = val.strip()
+        if not s or "\x00" in s:
+            raise ValueError("rational string must be non-empty and contain no NUL bytes")
+        # Validate exact rational syntax & reject zero denominator before crossing FFI
+        q = Fraction(s)
+        return f"{q.numerator}/{q.denominator}".encode("ascii")
     raise TypeError(f"Expected int, Fraction, or rational str, got {type(val).__name__}")
+
+
+def _check_int_range(name: str, val: int, lo: int, hi: int) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise TypeError(f"{name} must be an integer, got {type(val).__name__}")
+    if val < lo or val > hi:
+        raise ValueError(f"{name} out of range [{lo}, {hi}]: {val}")
+    return val
 
 
 def _find_library(lib_path: str | os.PathLike[str] | None = None) -> Path:
@@ -120,8 +133,15 @@ class ThetaSolver:
         digits: int = 0,
     ) -> dict[str, Any]:
         s = len(Y)
-        if s < 1 or len(X) != s or any(len(row) != s for row in X) or any(len(row) != s for row in Y):
-            raise ValueError("X and Y must be s x s square matrices with s >= 1")
+        max_s = 14 if all_chars else 20
+        if s < 1 or s > max_s or len(X) != s or any(len(row) != s for row in X) or any(len(row) != s for row in Y):
+            raise ValueError(f"X and Y must be s x s square matrices with 1 <= s <= {max_s}")
+
+        B = _check_int_range("B", B, 1, 500_000_000)
+        mode = _check_int_range("mode", mode, 0, 8)
+        threads = _check_int_range("threads", threads, 0, 1024)
+        seed = _check_int_range("seed", seed, 0, (1 << 64) - 1)
+        digits = _check_int_range("digits", digits, 0, 500_000_000)
 
         x_bytes = [_to_rat_bytes(X[i][j]) for i in range(s) for j in range(s)]
         y_bytes = [_to_rat_bytes(Y[i][j]) for i in range(s) for j in range(s)]
@@ -165,16 +185,16 @@ if __name__ == "__main__":
     solver = ThetaSolver()
     print(f"libthetasolver v{solver.version} loaded from {solver.lib_path}")
 
-    # 1. Pure tie I_2 with all 4^2 = 16 characteristics at 64 bits
+    # 1. Pure tie I_2 with all 4^2 = 16 characteristics at 64 bits (hybrid Direct -> Alg A.5 M=1)
     r1 = solver.eval(
         X=[[0, 0], [0, 0]],
         Y=[[1, 0], [0, 1]],
         B=64,
         all_chars=True,
-        mode=MODE_DEFAULT,
+        mode=MODE_STREAM_PC,
     )
-    assert r1["count"] == 16 and r1["diag"]["max_log2_rad_tilde"] < -64.0
-    print(f"  I_2 all-16 chars (64b): {r1['diag']['time_total_ms']:.1f} ms, rad=2^{r1['diag']['max_log2_rad_tilde']:.1f}, theta[0,0]={r1['theta_tilde'][0][0]}")
+    assert r1["count"] == 16 and r1["diag"]["M_nodes"] == 1 and r1["diag"]["max_log2_rad_tilde"] < -64.0
+    print(f"  I_2 all-16 chars (64b): {r1['diag']['time_total_ms']:.1f} ms, M={r1['diag']['M_nodes']}, rad=2^{r1['diag']['max_log2_rad_tilde']:.1f}, theta[0,0]={r1['theta_tilde'][0][0]}")
 
     # 2. Shifted s=3 dense F_3 at 128 bits
     X3 = [[-Fraction(1, 7), Fraction(1, 6), Fraction(1, 7)],
@@ -186,4 +206,14 @@ if __name__ == "__main__":
     r2 = solver.eval(X3, Y3, u=[Fraction(-1, 7), 0, Fraction(1, 7)], w=[Fraction(-1, 9), Fraction(1, 9), Fraction(3, 9)], B=128)
     assert r2["count"] == 8 and r2["diag"]["max_log2_rad_tilde"] < -128.0
     print(f"  F_3 shifted (128b)    : {r2['diag']['time_total_ms']:.1f} ms, rad=2^{r2['diag']['max_log2_rad_tilde']:.1f}, theta[0]={r2['theta_tilde'][0][0][:36]}...")
+
+    # 3. Pure tie I_2 via Algorithm A.5 (M = 1 six-point auxiliary shift, zero Chebyshev!)
+    r3 = solver.eval(
+        X=[[0, 0], [0, 0]],
+        Y=[[1, 0], [0, 1]],
+        B=128,
+        mode=MODE_AUX_SHIFT,
+    )
+    assert r3["count"] == 4 and r3["diag"]["M_nodes"] == 1 and r3["diag"]["max_log2_rad_tilde"] < -128.0
+    print(f"  I_2 Alg A.5 M=1 (128b): {r3['diag']['time_total_ms']:.1f} ms, M={r3['diag']['M_nodes']}, rad=2^{r3['diag']['max_log2_rad_tilde']:.1f}")
     print("Python ctypes FFI self-test PASSED!")

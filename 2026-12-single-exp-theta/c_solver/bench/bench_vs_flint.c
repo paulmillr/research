@@ -1,13 +1,21 @@
 #define _POSIX_C_SOURCE 200809L
 #include "theta_solver.h"
 
-#include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <flint/arf.h>
+
+#define BENCH_CHECK(cond)                                                       \
+    do {                                                                        \
+        if (!(cond)) {                                                          \
+            fprintf(stderr, "BENCH_CHECK failed at %s:%d: %s\n",                \
+                    __FILE__, __LINE__, #cond);                                 \
+            exit(EXIT_FAILURE);                                                 \
+        }                                                                       \
+    } while (0)
 
 static double wall_ms(void)
 {
@@ -71,7 +79,7 @@ int main(void)
         theta_output_t out_dir;
         theta_output_init(&out_dir, s);
         int rcd = theta_solve(&out_dir, &in, &opts_dir);
-        assert(rcd == 0);
+        BENCH_CHECK(rcd == 0);
         double t_dir = out_dir.diag.time_total_ms;
 
         /* Benchmark FLINT acb_theta_all (s <= 6 by default; set RUN_FLINT_S7=1 for s = 7) */
@@ -82,12 +90,12 @@ int main(void)
             double t0 = wall_ms();
             int rcf = theta_flint_eval_modified(fl, NULL, &in, 64 + 32);
             t_flint = wall_ms() - t0;
-            assert(rcf == 0);
+            BENCH_CHECK(rcf == 0);
 
             int ov = 1;
             for (slong a = 0; a < n_cosets; a++)
                 if (!acb_overlaps(out_dir.theta_tilde + a, fl + a)) ov = 0;
-            assert(ov);
+            BENCH_CHECK(ov);
         }
 
         /* Benchmark full Alg A.4 Las Vegas up to s = 5 */
@@ -98,21 +106,22 @@ int main(void)
             opts_a4.mode = THETA_MODE_ADAPTIVE_CERT;
             theta_output_t out_a4;
             theta_output_init(&out_a4, s);
-            assert(theta_solve(&out_a4, &in, &opts_a4) == 0);
+            BENCH_CHECK(theta_solve(&out_a4, &in, &opts_a4) == 0);
             t_a4 = out_a4.diag.time_total_ms;
             if (fl) {
                 for (slong a = 0; a < n_cosets; a++)
-                    assert(acb_overlaps(out_a4.theta_tilde + a, fl + a));
+                    BENCH_CHECK(acb_overlaps(out_a4.theta_tilde + a, fl + a));
             }
             theta_output_clear(&out_a4);
         }
 
+        double sp_dir = (t_dir > 0.0) ? (t_flint / t_dir) : 0.0;
         if (t_flint > 0.0 && t_a4 > 0.0)
             printf("  %2ld | %12.2f | %12.2f | %12.2f | %7.2fx | PASS (m=%d)\n",
-                   s, t_flint, t_dir, t_a4, t_flint / t_dir, out_dir.diag.mode_used);
+                   s, t_flint, t_dir, t_a4, sp_dir, out_dir.diag.mode_used);
         else if (t_flint > 0.0)
             printf("  %2ld | %12.2f | %12.2f | %12s | %7.2fx | PASS (m=%d)\n",
-                   s, t_flint, t_dir, "(skipped)", t_flint / t_dir, out_dir.diag.mode_used);
+                   s, t_flint, t_dir, "(skipped)", sp_dir, out_dir.diag.mode_used);
         else
             printf("  %2ld | %12s | %12.2f | %12s | %8s | CERT (m=%d, s2=%.1fms)\n",
                    s, "(skipped)", t_dir, "(skipped)", "-", out_dir.diag.mode_used,
@@ -138,7 +147,7 @@ int main(void)
 
         acb_ptr fl = _acb_vec_init(8);
         double t0 = wall_ms();
-        assert(theta_flint_eval_modified(fl, NULL, &in, B + 32) == 0);
+        BENCH_CHECK(theta_flint_eval_modified(fl, NULL, &in, B + 32) == 0);
         double t_flint = wall_ms() - t0;
 
         theta_opts_t opts_dir;
@@ -146,9 +155,9 @@ int main(void)
         opts_dir.mode = THETA_MODE_DIRECT_TIEFREE;
         theta_output_t out_dir;
         theta_output_init(&out_dir, 3);
-        assert(theta_solve(&out_dir, &in, &opts_dir) == 0);
+        BENCH_CHECK(theta_solve(&out_dir, &in, &opts_dir) == 0);
         for (slong a = 0; a < 8; a++)
-            assert(acb_overlaps(out_dir.theta_tilde + a, fl + a));
+            BENCH_CHECK(acb_overlaps(out_dir.theta_tilde + a, fl + a));
 
         double t_a4 = -1.0, t_a4_s2 = -1.0;
         if (B <= 1024) {
@@ -157,11 +166,11 @@ int main(void)
             opts_a4.mode = THETA_MODE_ADAPTIVE_CERT;
             theta_output_t out_a4;
             theta_output_init(&out_a4, 3);
-            assert(theta_solve(&out_a4, &in, &opts_a4) == 0);
+            BENCH_CHECK(theta_solve(&out_a4, &in, &opts_a4) == 0);
             t_a4 = out_a4.diag.time_total_ms;
             t_a4_s2 = out_a4.diag.time_stage2_ms;
             for (slong a = 0; a < 8; a++)
-                assert(acb_overlaps(out_a4.theta_tilde + a, fl + a));
+                BENCH_CHECK(acb_overlaps(out_a4.theta_tilde + a, fl + a));
             theta_output_clear(&out_a4);
         }
 
@@ -201,7 +210,7 @@ int main(void)
         theta_opts_default(&opts);
         theta_output_t out;
         theta_output_init(&out, 3);
-        assert(theta_solve(&out, &in, &opts) == 0);
+        BENCH_CHECK(theta_solve(&out, &in, &opts) == 0);
         printf("  10^%-5lu | %12.2f | %6ld | %6ld | %10.2e | PASS\n",
                2 * ks[ki], out.diag.time_total_ms, out.diag.M_nodes,
                out.diag.max_J_hi, out.diag.max_out_rad_g);
@@ -238,23 +247,24 @@ int main(void)
         opts_u.num_threads = 8;
         theta_output_t out_u;
         theta_output_init(&out_u, s_u);
-        assert(theta_solve(&out_u, &in, &opts_u) == 0);
+        BENCH_CHECK(theta_solve(&out_u, &in, &opts_u) == 0);
 
         double t_fl = -1.0;
         if (ultra_cases[ui].check_flint) {
             acb_ptr fl = _acb_vec_init(n_c);
             double t0 = wall_ms();
-            assert(theta_flint_eval_modified(fl, NULL, &in, B_u + 64) == 0);
+            BENCH_CHECK(theta_flint_eval_modified(fl, NULL, &in, B_u + 64) == 0);
             t_fl = wall_ms() - t0;
             for (slong a = 0; a < n_c; a++)
-                assert(acb_overlaps(out_u.theta_tilde + a, fl + a));
+                BENCH_CHECK(acb_overlaps(out_u.theta_tilde + a, fl + a));
             _acb_vec_clear(fl, n_c);
         }
 
         if (t_fl > 0.0)
             printf("  %2ld | %9ld | %12.1f | %12.1f | %8.1fms | 2^%-12.1f | PASS (%.2fx)\n",
                    s_u, B_u, t_fl, out_u.diag.time_total_ms, out_u.diag.time_stage2_ms,
-                   out_u.diag.max_out_log2_rad_tilde, t_fl / out_u.diag.time_total_ms);
+                   out_u.diag.max_out_log2_rad_tilde,
+                   (out_u.diag.time_total_ms > 0.0) ? (t_fl / out_u.diag.time_total_ms) : 0.0);
         else
             printf("  %2ld | %9ld | %12s | %12.1f | %8.1fms | 2^%-12.1f | CERT\n",
                    s_u, B_u, "(skipped)", out_u.diag.time_total_ms, out_u.diag.time_stage2_ms,

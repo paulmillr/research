@@ -303,8 +303,9 @@ static void mv13_cvpp_exact(
 }
 
 /* Compute exact Gram-Schmidt squared lengths ||b_i^*||^2 and projection coefficients
- * alpha_k = G_{k-1}^{-1} * g_k for each rank k = 2..s (exact fmpq_t, O(s^3)). */
-static void mv13_exact_gs_and_proj(
+ * alpha_k = G_{k-1}^{-1} * g_k for each rank k = 2..s (exact fmpq_t, O(s^3)).
+ * Returns 0 iff every pivot ||b_i^*||^2 > 0 (exact SPD certificate!), -1 otherwise. */
+static int mv13_exact_gs_and_proj(
     fmpq *gs_norm2,       /* length s: exact ||b_i^*||^2 */
     fmpq_mat_t proj_mat,  /* s x s: row k (0..k-1) holds alpha_k = G_{k}^{-1} g_k */
     const fmpz_mat_t G,
@@ -315,6 +316,7 @@ static void mv13_exact_gs_and_proj(
     fmpq_t dot, term;
     fmpq_init(dot); fmpq_init(term);
 
+    int spd_ok = 1;
     /* Unnormalized Gram-Schmidt on Gram matrix G */
     for (slong i = 0; i < s; i++) {
         fmpq_set_fmpz(gs_norm2 + i, fmpz_mat_entry(G, i, i));
@@ -330,7 +332,17 @@ static void mv13_exact_gs_and_proj(
             fmpq_mul(term, fmpq_mat_entry(mu, i, j), dot);
             fmpq_sub(gs_norm2 + i, gs_norm2 + i, term);
         }
+        if (fmpq_sgn(gs_norm2 + i) <= 0) {
+            spd_ok = 0;
+            break;
+        }
         fmpq_one(fmpq_mat_entry(mu, i, i));
+    }
+
+    if (!spd_ok) {
+        fmpq_clear(dot); fmpq_clear(term);
+        fmpq_mat_clear(mu);
+        return -1;
     }
 
     /* Extract exact projection alpha_k in R^k solving G_k * alpha_k = g_k:
@@ -352,6 +364,7 @@ static void mv13_exact_gs_and_proj(
 
     fmpq_clear(dot); fmpq_clear(term);
     fmpq_mat_clear(mu);
+    return 0;
 }
 
 /* Build scaled rank-k Gram matrix G^{(q)} for basis (b_1, ..., b_{k-1}, 2^q b_k) */
@@ -374,7 +387,11 @@ static int mv13_compute_voronoi_reduced(mv13_vset_t *V_out, const fmpz_mat_t G_r
     fmpq *gs_norm2 = _fmpq_vec_init(s);
     fmpq_mat_t proj_mat;
     fmpq_mat_init(proj_mat, s, s);
-    mv13_exact_gs_and_proj(gs_norm2, proj_mat, G_red, s);
+    if (mv13_exact_gs_and_proj(gs_norm2, proj_mat, G_red, s) != 0) {
+        fmpq_mat_clear(proj_mat);
+        _fmpq_vec_clear(gs_norm2, s);
+        return -1;
+    }
 
     /* Base case k = 1: VR(Z) = {+-e_0} */
     mv13_vset_t V_cur;
@@ -448,6 +465,17 @@ static int mv13_compute_voronoi_reduced(mv13_vset_t *V_out, const fmpz_mat_t G_r
         /* Collect slice z_k = +1 Voronoi-relevant vectors via 2^{k-1} exact CVPP calls in V_{k-1} */
         fmpz *cand_vecs = _fmpz_vec_init(n_half * k);
         int  *cand_ok   = (int *)calloc((size_t)n_half, sizeof(int));
+        if (!cand_ok) {
+            _fmpz_vec_clear(cand_vecs, n_half * k);
+            _fmpz_vec_clear(alpha_scaled, km1);
+            fmpz_clear(D_a); fmpz_clear(D_t_init); fmpz_clear(mult);
+            mv13_vset_clear(&V_q);
+            mv13_vset_clear(&V_cur);
+            fmpz_mat_clear(Gq);
+            fmpq_mat_clear(proj_mat);
+            _fmpq_vec_clear(gs_norm2, s);
+            return -5;
+        }
 
         #pragma omp parallel if (!omp_in_parallel() && n_half >= 256)
         {
@@ -510,6 +538,16 @@ static int mv13_compute_voronoi_reduced(mv13_vset_t *V_out, const fmpz_mat_t G_r
 
             fmpz *new_vecs = _fmpz_vec_init(n_full * k);
             int  *new_ok   = (int *)calloc((size_t)n_full, sizeof(int));
+            if (!new_ok) {
+                _fmpz_vec_clear(new_vecs, n_full * k);
+                fmpz_mat_clear(G_prev);
+                fmpz_clear(two_z); fmpz_clear(four_z);
+                mv13_vset_clear(&V_q);
+                fmpz_mat_clear(Gq);
+                fmpq_mat_clear(proj_mat);
+                _fmpq_vec_clear(gs_norm2, s);
+                return -5;
+            }
 
             #pragma omp parallel if (!omp_in_parallel() && n_full >= 256)
             {
@@ -619,10 +657,32 @@ int theta_mv13_solve_voronoi_and_mins(
     const fmpq_mat_t Y_k,
     const fmpq *t_k)
 {
+    if (n_vr_out == NULL || d0_out == NULL) return -1;
     const slong s = fmpq_mat_nrows(Y_k);
+    if (s < 1 || s > THETA_MAX_RANK || fmpq_mat_ncols(Y_k) != s)
+        return -1;
+    /* Exact symmetry and canonical positive denominators check */
+    for (slong i = 0; i < s; i++) {
+        if (t_k != NULL && fmpz_sgn(fmpq_denref(t_k + i)) <= 0)
+            return -1;
+        if (fmpz_sgn(fmpq_denref(fmpq_mat_entry(Y_k, i, i))) <= 0 ||
+            fmpq_sgn(fmpq_mat_entry(Y_k, i, i)) <= 0)
+            return -1;
+        for (slong j = i + 1; j < s; j++) {
+            if (fmpz_sgn(fmpq_denref(fmpq_mat_entry(Y_k, i, j))) <= 0 ||
+                fmpz_sgn(fmpq_denref(fmpq_mat_entry(Y_k, j, i))) <= 0 ||
+                !fmpq_equal(fmpq_mat_entry(Y_k, i, j), fmpq_mat_entry(Y_k, j, i)))
+                return -1;
+        }
+    }
     const slong n_cosets = WORD(1) << s;
+    if (fmpz_mat_nrows(v0_0_doubled) != n_cosets || fmpz_mat_ncols(v0_0_doubled) != s)
+        return -1;
+    if (t_k != NULL && v0_z_doubled != NULL &&
+        (fmpz_mat_nrows(v0_z_doubled) != n_cosets || fmpz_mat_ncols(v0_z_doubled) != s))
+        return -1;
 
-    /* 1. Clear denominators and run exact Gram LLL: G_red = U^T G U */
+    /* 1. Clear denominators and verify exact SPD before running Gram LLL */
     fmpz_mat_t G_int, G_red, U_row, U, U_inv;
     fmpz_t den_lcm, den4;
     fmpz_mat_init(G_int, s, s);
@@ -634,6 +694,21 @@ int theta_mv13_solve_voronoi_and_mins(
     fmpz_init(den4);
 
     mv13_mat_to_exact_int(G_int, den_lcm, Y_k);
+    /* Certify exact SPD via exact rational Gram-Schmidt pivots > 0 before fmpz_lll */
+    {
+        fmpq *gs_chk = _fmpq_vec_init(s);
+        fmpq_mat_t proj_chk;
+        fmpq_mat_init(proj_chk, s, s);
+        int spd_rc = mv13_exact_gs_and_proj(gs_chk, proj_chk, G_int, s);
+        fmpq_mat_clear(proj_chk);
+        _fmpq_vec_clear(gs_chk, s);
+        if (spd_rc != 0) {
+            fmpz_mat_clear(G_int); fmpz_mat_clear(G_red);
+            fmpz_mat_clear(U_row); fmpz_mat_clear(U); fmpz_mat_clear(U_inv);
+            fmpz_clear(den_lcm); fmpz_clear(den4);
+            return -1;
+        }
+    }
     fmpz_mul_2exp(den4, den_lcm, 2);
 
     fmpz_mat_set(G_red, G_int);

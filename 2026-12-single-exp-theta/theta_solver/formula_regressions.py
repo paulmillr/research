@@ -462,8 +462,8 @@ def _verify_formula_stress_regressions_impl(rng, mu_sq):
             Yp_k = [[Y_base_k[i][j] + zeta_min_k * DY_k[i][j] for j in range(s_k)] for i in range(s_k)]
             _, _, _, vr_pk, _, _ = coset_min_voronoi_d(Yp_k)
             _, _, _, _, gap_realized, _ = find_shifted_coset_mins_dec(Yp_k, [Decimal(0), Decimal(0)], vr_pk)
-            assert gap_realized > 0.0
-            J_hi_realized = math.ceil(math.log2((B_k + g_lam_k + s_k + 16.0) / gap_realized))
+            assert gap_realized > 0
+            J_hi_realized = math.ceil(math.log2((B_k + g_lam_k + s_k + 16.0) / float(gap_realized)))
             assert gap_realized >= (2.0 ** (-log2_inv_Ddet_k)) and J_hi_det_k >= J_hi_realized, (
                 f"Kronecker non-tautological check failed: realized={gap_realized}, J_hi_real={J_hi_realized} > {J_hi_det_k}"
             )

@@ -1,4 +1,5 @@
 #include "theta_solver.h"
+#include "../src/stage1_parseval.h"
 
 #include <assert.h>
 #include <math.h>
@@ -102,8 +103,37 @@ static void check_stream_pc_case(
     theta_output_clear(&out_pc);
 }
 
+/* For |G(center)| = 1, a unit first mode alone fits the inner budget
+ * at alpha = 4/5 and exceeds the full-radius budget. */
+static void check_sampling_radius(void)
+{
+    assert(s1_parseval_variation(1, 0, 8, 1, 1, 1) < 0.9375);
+    assert(s1_parseval_variation(1, 1, 8, 1, 1, 1) >= 1);
+    assert(s1_parseval_variation(0.25, 0, 8, 0, 0, 0) < 0.9375);
+    assert(s1_parseval_variation(0.25, 1, 8, 0, 0, 0) >= sqrt(7.0) / 2);
+    assert(s1_parseval_variation(0.25, 1, 8, 1, 0, 0) >= sqrt(6.0) / 2);
+
+    arb_t one, rho, sample, delta, inner, outer, reference;
+    arb_init(one); arb_init(rho); arb_init(sample); arb_init(delta);
+    arb_init(inner); arb_init(outer); arb_init(reference);
+    arb_one(one); arb_set_ui(rho, 7); arb_set_ui(sample, 10); arb_set_ui(delta, 20);
+    s1_parseval_tail(inner, one, 0, rho, sample, delta, 8, 128);
+    s1_parseval_tail(outer, one, 1, rho, sample, delta, 8, 128);
+    /* p=q=1/2 gives 1/128 + 1/255. */
+    arb_set_ui(reference, 383);
+    arb_div_ui(reference, reference, 128 * 255, 128);
+    assert(arb_lt(inner, outer) && arb_overlaps(outer, reference));
+    arb_mul_2exp_si(reference, one, -2);
+    s1_parseval_variation_arb(inner, reference, 0, 8, 0, 128);
+    s1_parseval_variation_arb(outer, reference, 1, 8, 0, 128);
+    assert(arb_lt(inner, outer) && arb_gt(outer, one));
+    arb_clear(one); arb_clear(rho); arb_clear(sample); arb_clear(delta);
+    arb_clear(inner); arb_clear(outer); arb_clear(reference);
+}
+
 int main(void)
 {
+    check_sampling_radius();
     printf("Streaming O(1)-Array Discrete Poisson-Cauchy Zero-Error Las Vegas Tests\n");
 
     /* 1. I_2 pure tie (64b) — full M=40 zero-error streaming Las Vegas */

@@ -1,13 +1,71 @@
+#define _POSIX_C_SOURCE 200809L
 #include "theta_solver.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <flint/acb_theta.h>
 #include <flint/arb_mat.h>
 #include <flint/arf.h>
 #include <flint/fmpq_vec.h>
 #include <flint/fmpz_vec.h>
+
+static double flint_adapter_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
+
+static int acb_vec_meets_target_rad(acb_srcptr vec, slong n, slong target_bits)
+{
+    if (target_bits <= 0) {
+        for (slong a = 0; a < n; a++) {
+            if (!acb_is_finite(vec + a)) return 0;
+        }
+        return 1;
+    }
+    mag_t lim, rm, im, r2;
+    mag_init(lim); mag_init(rm); mag_init(im); mag_init(r2);
+    mag_set_ui_2exp_si(lim, 1, -target_bits);
+    mag_mul(lim, lim, lim);
+    int ok = 1;
+    for (slong a = 0; a < n; a++) {
+        if (!acb_is_finite(vec + a)) { ok = 0; break; }
+        mag_mul(rm, arb_radref(acb_realref(vec + a)), arb_radref(acb_realref(vec + a)));
+        mag_mul(im, arb_radref(acb_imagref(vec + a)), arb_radref(acb_imagref(vec + a)));
+        mag_add(r2, rm, im);
+        if (mag_cmp(r2, lim) >= 0) { ok = 0; break; }
+    }
+    mag_clear(lim); mag_clear(rm); mag_clear(im); mag_clear(r2);
+    return ok;
+}
+
+static int flint_validate_input(const theta_input_t *in, slong max_s)
+{
+    if (in == NULL || in->s < 1 || in->s > max_s) return 0;
+    const slong s = in->s;
+    if (fmpq_mat_nrows(in->X) != s || fmpq_mat_ncols(in->X) != s ||
+        fmpq_mat_nrows(in->Y) != s || fmpq_mat_ncols(in->Y) != s)
+        return 0;
+    if (in->has_shift && (in->u == NULL || in->w == NULL))
+        return 0;
+    for (slong i = 0; i < s; i++) {
+        for (slong j = 0; j < s; j++) {
+            if (fmpz_sgn(fmpq_denref(fmpq_mat_entry(in->X, i, j))) <= 0 ||
+                fmpz_sgn(fmpq_denref(fmpq_mat_entry(in->Y, i, j))) <= 0)
+                return 0;
+        }
+        if (in->has_shift) {
+            if (fmpz_sgn(fmpq_denref(in->u + i)) <= 0 ||
+                fmpz_sgn(fmpq_denref(in->w + i)) <= 0)
+                return 0;
+        }
+    }
+    return 1;
+}
 
 /* ============================================================================
  * Input / Options Lifecycle Helpers
@@ -48,6 +106,7 @@ void theta_opts_default(theta_opts_t *opts)
     opts->seed = 0x5EED123456789ABCULL;
     opts->num_threads = 0;
     opts->max_trials = 32;
+    opts->checkpoint_dir = NULL;
 }
 
 /* ============================================================================
@@ -103,12 +162,13 @@ int theta_flint_eval_modified(
     const theta_input_t *in,
     slong prec)
 {
+    if (!flint_validate_input(in, THETA_MAX_ALL_CHARS_RANK) ||
+        prec < 1 || prec > THETA_MAX_PREC_BITS)
+        return -1;
+
     const slong s = in->s;
     const slong n_cosets = WORD(1) << s;
     const slong n_all = WORD(1) << (2 * s);
-
-    if (s <= 0 || s > 20)
-        return -1;
 
     /* Compute extra precision if shift w^t Y^-1 w is large so raw * exp(-pi w^t Y^-1 w)
      * retains full target precision. */
@@ -130,8 +190,19 @@ int theta_flint_eval_modified(
         double val = arf_get_d(arb_midref(tmp_q), ARF_RND_UP);
         arb_clear(tmp_q);
         if (val > 0.0 && isfinite(val)) {
-            slong extra = (slong)ceil(val * 4.532360141827194) + 32; /* pi / ln 2 */
-            if (extra > 0) work_prec += extra;
+            double extra_d = ceil(val * 4.532360141827194) + 32.0; /* pi / ln 2 */
+            if (!isfinite(extra_d) || extra_d > (double)THETA_MAX_PREC_BITS) {
+                fmpq_clear(wyinvw);
+                return -2;
+            }
+            slong extra = (slong)extra_d;
+            if (extra > 0) {
+                if (work_prec > THETA_MAX_PREC_BITS + 1024 - extra) {
+                    fmpq_clear(wyinvw);
+                    return -2;
+                }
+                work_prec += extra;
+            }
         }
     }
 
@@ -175,15 +246,18 @@ int theta_flint_eval_modified(
         arb_one(damp);
     }
 
+    int finite_ok = arb_is_finite(damp);
     for (slong a = 0; a < n_cosets; a++) {
         ulong a_flint = reverse_bits_s((ulong)a, s);
         ulong ab = a_flint << s; /* b = 0 */
+        if (!acb_is_finite(th_all + ab)) finite_ok = 0;
         if (raw_theta_out != NULL) {
             acb_set_round(raw_theta_out + a, th_all + ab, prec);
         }
         if (theta_tilde_out != NULL) {
             acb_mul_arb(theta_tilde_out + a, th_all + ab, damp, work_prec);
             acb_set_round(theta_tilde_out + a, theta_tilde_out + a, prec);
+            if (!acb_is_finite(theta_tilde_out + a)) finite_ok = 0;
         }
     }
 
@@ -196,7 +270,341 @@ int theta_flint_eval_modified(
     _acb_vec_clear(z, s);
     acb_mat_clear(tau);
     fmpq_clear(wyinvw);
-    return 0;
+    return finite_ok ? 0 : -3;
+}
+
+int theta_flint_eval_sum_b0(
+    acb_ptr theta_tilde_out,
+    const theta_input_t *in,
+    slong prec,
+    slong target_bits)
+{
+    if (theta_tilde_out == NULL || !flint_validate_input(in, THETA_MAX_RANK) ||
+        prec < 1 || prec > THETA_MAX_PREC_BITS)
+        return -1;
+
+    const slong s = in->s;
+    const slong n_cosets = WORD(1) << s;
+    const slong work_prec = prec;
+
+    acb_mat_t tau;
+    acb_mat_init(tau, s, s);
+    arb_t re_v, im_v;
+    arb_init(re_v); arb_init(im_v);
+    for (slong i = 0; i < s; i++) {
+        for (slong j = 0; j < s; j++) {
+            arb_set_fmpq(re_v, fmpq_mat_entry(in->X, i, j), work_prec);
+            arb_set_fmpq(im_v, fmpq_mat_entry(in->Y, i, j), work_prec);
+            acb_set_arb_arb(acb_mat_entry(tau, i, j), re_v, im_v);
+        }
+    }
+    acb_ptr z = _acb_vec_init(s);
+    if (in->has_shift) {
+        for (slong i = 0; i < s; i++) {
+            arb_set_fmpq(re_v, in->u + i, work_prec);
+            arb_set_fmpq(im_v, in->w + i, work_prec);
+            acb_set_arb_arb(z + i, re_v, im_v);
+        }
+    }
+
+    acb_theta_ctx_tau_t ctx_tau;
+    acb_theta_ctx_z_struct *vec_z = acb_theta_ctx_z_vec_init(1, s);
+    arb_ptr dists = _arb_vec_init(n_cosets);
+    acb_ptr th = _acb_vec_init(n_cosets);
+
+    acb_theta_ctx_tau_init(ctx_tau, 1, s);
+    acb_theta_ctx_tau_set(ctx_tau, tau, work_prec);
+    acb_theta_ctx_z_set(vec_z, z, ctx_tau, work_prec);
+    acb_theta_eld_distances(dists, z, 1, tau, work_prec);
+    acb_theta_sum(th, vec_z, 1, ctx_tau, dists, 1, 0, 1, work_prec);
+
+    for (slong a = 0; a < n_cosets; a++) {
+        ulong a_flint = reverse_bits_s((ulong)a, s);
+        acb_set(theta_tilde_out + a, th + a_flint);
+    }
+
+    int ok = acb_vec_meets_target_rad(theta_tilde_out, n_cosets, target_bits);
+
+    _acb_vec_clear(th, n_cosets);
+    _arb_vec_clear(dists, n_cosets);
+    acb_theta_ctx_z_vec_clear(vec_z, 1);
+    acb_theta_ctx_tau_clear(ctx_tau);
+    _acb_vec_clear(z, s);
+    arb_clear(re_v); arb_clear(im_v);
+    acb_mat_clear(tau);
+    return ok ? 0 : -3;
+}
+
+int theta_flint_eval_ql_b0(
+    acb_ptr theta_tilde_out,
+    const theta_input_t *in,
+    slong init_prec,
+    slong target_bits,
+    int *retries_out,
+    double *ok_call_ms_out,
+    double *total_ms_out)
+{
+    if (theta_tilde_out == NULL || !flint_validate_input(in, THETA_MAX_RANK) ||
+        init_prec < 1 || init_prec > THETA_MAX_PREC_BITS)
+        return -1;
+
+    const slong s = in->s;
+    const slong n_cosets = WORD(1) << s;
+    double t_all0 = flint_adapter_now_ms();
+    double ok_ms = 0.0;
+    int retries = 0;
+    int ok = 0;
+
+    acb_ptr th = _acb_vec_init(n_cosets);
+    slong cur_prec = init_prec;
+
+    for (int attempt = 0; attempt < 10 && cur_prec <= THETA_MAX_PREC_BITS; attempt++) {
+        double t0 = flint_adapter_now_ms();
+        acb_mat_t tau;
+        acb_mat_init(tau, s, s);
+        arb_t re_v, im_v;
+        arb_init(re_v); arb_init(im_v);
+        for (slong i = 0; i < s; i++) {
+            for (slong j = 0; j < s; j++) {
+                arb_set_fmpq(re_v, fmpq_mat_entry(in->X, i, j), cur_prec);
+                arb_set_fmpq(im_v, fmpq_mat_entry(in->Y, i, j), cur_prec);
+                acb_set_arb_arb(acb_mat_entry(tau, i, j), re_v, im_v);
+            }
+        }
+        acb_ptr z = _acb_vec_init(s);
+        if (in->has_shift) {
+            for (slong i = 0; i < s; i++) {
+                arb_set_fmpq(re_v, in->u + i, cur_prec);
+                arb_set_fmpq(im_v, in->w + i, cur_prec);
+                acb_set_arb_arb(z + i, re_v, im_v);
+            }
+        }
+
+        slong pattern[THETA_MAX_RANK + 4];
+        for (slong i = 0; i < THETA_MAX_RANK + 4; i++) pattern[i] = 0;
+        acb_theta_ql_nb_steps(pattern, tau, in->has_shift ? 0 : 1, cur_prec);
+        acb_theta_ql_exact(th, z, 1, tau, pattern, 0, 1, cur_prec);
+
+        for (slong a = 0; a < n_cosets; a++) {
+            ulong a_flint = reverse_bits_s((ulong)a, s);
+            acb_set(theta_tilde_out + a, th + a_flint);
+        }
+        double call_ms = flint_adapter_now_ms() - t0;
+
+        _acb_vec_clear(z, s);
+        arb_clear(re_v); arb_clear(im_v);
+        acb_mat_clear(tau);
+
+        if (acb_vec_meets_target_rad(theta_tilde_out, n_cosets, target_bits)) {
+            ok = 1;
+            ok_ms = call_ms;
+            break;
+        }
+        retries++;
+        {
+            slong step = (attempt < 2) ? 64 : (WORD(128) << (attempt - 2));
+            cur_prec += step;
+        }
+    }
+
+    _acb_vec_clear(th, n_cosets);
+    if (retries_out) *retries_out = retries;
+    if (ok_call_ms_out) *ok_call_ms_out = ok_ms;
+    if (total_ms_out) *total_ms_out = flint_adapter_now_ms() - t_all0;
+    return ok ? 0 : -3;
+}
+
+static void flint_scale_tilde_to_g_unshifted(
+    acb_ptr g_out,
+    acb_srcptr theta_tilde,
+    const fmpq *d0_shared,
+    arb_srcptr eld_dists,
+    slong s,
+    slong prec)
+{
+    const slong n_cosets = WORD(1) << s;
+    arb_t pi_val, arg, ex;
+    arb_init(pi_val); arb_init(arg); arb_init(ex);
+    arb_const_pi(pi_val, prec);
+    for (slong a = 0; a < n_cosets; a++) {
+        if (d0_shared != NULL) {
+            arb_set_fmpq(arg, d0_shared + a, prec);
+        } else {
+            ulong a_flint = reverse_bits_s((ulong)a, s);
+            arb_set(arg, eld_dists + a_flint);
+        }
+        arb_mul(arg, arg, pi_val, prec);
+        arb_exp(ex, arg, prec);
+        acb_mul_arb(g_out + a, theta_tilde + a, ex, prec);
+    }
+    arb_clear(pi_val); arb_clear(arg); arb_clear(ex);
+}
+
+int theta_flint_eval_sum_b0_matched(
+    acb_ptr theta_tilde_out,
+    acb_ptr g_out,
+    const theta_input_t *in,
+    const fmpq *d0_shared,
+    slong init_prec,
+    slong target_bits,
+    int *retries_out,
+    double *ok_call_ms_out,
+    double *total_ms_out)
+{
+    if (theta_tilde_out == NULL || g_out == NULL || !flint_validate_input(in, THETA_MAX_RANK) ||
+        in->has_shift || init_prec < 1 || init_prec > THETA_MAX_PREC_BITS)
+        return -1;
+
+    const slong s = in->s;
+    const slong n_cosets = WORD(1) << s;
+    double t_all0 = flint_adapter_now_ms();
+    double ok_ms = 0.0;
+    int retries = 0;
+    int ok = 0;
+
+    acb_ptr th = _acb_vec_init(n_cosets);
+    slong cur_prec = init_prec;
+
+    for (int attempt = 0; attempt < 10 && cur_prec <= THETA_MAX_PREC_BITS; attempt++) {
+        double t0 = flint_adapter_now_ms();
+        acb_mat_t tau;
+        acb_mat_init(tau, s, s);
+        arb_t re_v, im_v;
+        arb_init(re_v); arb_init(im_v);
+        for (slong i = 0; i < s; i++) {
+            for (slong j = 0; j < s; j++) {
+                arb_set_fmpq(re_v, fmpq_mat_entry(in->X, i, j), cur_prec);
+                arb_set_fmpq(im_v, fmpq_mat_entry(in->Y, i, j), cur_prec);
+                acb_set_arb_arb(acb_mat_entry(tau, i, j), re_v, im_v);
+            }
+        }
+        acb_ptr z = _acb_vec_init(s);
+
+        acb_theta_ctx_tau_t ctx_tau;
+        acb_theta_ctx_z_struct *vec_z = acb_theta_ctx_z_vec_init(1, s);
+        arb_ptr dists = _arb_vec_init(n_cosets);
+
+        acb_theta_ctx_tau_init(ctx_tau, 1, s);
+        acb_theta_ctx_tau_set(ctx_tau, tau, cur_prec);
+        acb_theta_ctx_z_set(vec_z, z, ctx_tau, cur_prec);
+        acb_theta_eld_distances(dists, z, 1, tau, cur_prec);
+        acb_theta_sum(th, vec_z, 1, ctx_tau, dists, 1, 0, 1, cur_prec);
+
+        for (slong a = 0; a < n_cosets; a++) {
+            ulong a_flint = reverse_bits_s((ulong)a, s);
+            acb_set(theta_tilde_out + a, th + a_flint);
+        }
+        flint_scale_tilde_to_g_unshifted(g_out, theta_tilde_out, d0_shared, dists, s, cur_prec);
+        double call_ms = flint_adapter_now_ms() - t0;
+
+        _arb_vec_clear(dists, n_cosets);
+        acb_theta_ctx_z_vec_clear(vec_z, 1);
+        acb_theta_ctx_tau_clear(ctx_tau);
+        _acb_vec_clear(z, s);
+        arb_clear(re_v); arb_clear(im_v);
+        acb_mat_clear(tau);
+
+        if (acb_vec_meets_target_rad(theta_tilde_out, n_cosets, target_bits) &&
+            acb_vec_meets_target_rad(g_out, n_cosets, target_bits)) {
+            ok = 1;
+            ok_ms = call_ms;
+            break;
+        }
+        retries++;
+        {
+            slong step = (attempt < 2) ? 64 : (WORD(128) << (attempt - 2));
+            cur_prec += step;
+        }
+    }
+
+    _acb_vec_clear(th, n_cosets);
+    if (retries_out) *retries_out = retries;
+    if (ok_call_ms_out) *ok_call_ms_out = ok_ms;
+    if (total_ms_out) *total_ms_out = flint_adapter_now_ms() - t_all0;
+    return ok ? 0 : -3;
+}
+
+int theta_flint_eval_ql_b0_matched(
+    acb_ptr theta_tilde_out,
+    acb_ptr g_out,
+    const theta_input_t *in,
+    const fmpq *d0_shared,
+    slong init_prec,
+    slong target_bits,
+    int *retries_out,
+    double *ok_call_ms_out,
+    double *total_ms_out)
+{
+    if (theta_tilde_out == NULL || g_out == NULL || !flint_validate_input(in, THETA_MAX_RANK) ||
+        in->has_shift || init_prec < 1 || init_prec > THETA_MAX_PREC_BITS)
+        return -1;
+
+    const slong s = in->s;
+    const slong n_cosets = WORD(1) << s;
+    double t_all0 = flint_adapter_now_ms();
+    double ok_ms = 0.0;
+    int retries = 0;
+    int ok = 0;
+
+    acb_ptr th = _acb_vec_init(n_cosets);
+    slong cur_prec = init_prec;
+
+    for (int attempt = 0; attempt < 10 && cur_prec <= THETA_MAX_PREC_BITS; attempt++) {
+        double t0 = flint_adapter_now_ms();
+        acb_mat_t tau;
+        acb_mat_init(tau, s, s);
+        arb_t re_v, im_v;
+        arb_init(re_v); arb_init(im_v);
+        for (slong i = 0; i < s; i++) {
+            for (slong j = 0; j < s; j++) {
+                arb_set_fmpq(re_v, fmpq_mat_entry(in->X, i, j), cur_prec);
+                arb_set_fmpq(im_v, fmpq_mat_entry(in->Y, i, j), cur_prec);
+                acb_set_arb_arb(acb_mat_entry(tau, i, j), re_v, im_v);
+            }
+        }
+        acb_ptr z = _acb_vec_init(s);
+
+        slong pattern[THETA_MAX_RANK + 4];
+        for (slong i = 0; i < THETA_MAX_RANK + 4; i++) pattern[i] = 0;
+        acb_theta_ql_nb_steps(pattern, tau, 1, cur_prec);
+        acb_theta_ql_exact(th, z, 1, tau, pattern, 0, 1, cur_prec);
+
+        arb_ptr dists = NULL;
+        if (d0_shared == NULL) {
+            dists = _arb_vec_init(n_cosets);
+            acb_theta_eld_distances(dists, z, 1, tau, cur_prec);
+        }
+
+        for (slong a = 0; a < n_cosets; a++) {
+            ulong a_flint = reverse_bits_s((ulong)a, s);
+            acb_set(theta_tilde_out + a, th + a_flint);
+        }
+        flint_scale_tilde_to_g_unshifted(g_out, theta_tilde_out, d0_shared, dists, s, cur_prec);
+        double call_ms = flint_adapter_now_ms() - t0;
+
+        if (dists != NULL) _arb_vec_clear(dists, n_cosets);
+        _acb_vec_clear(z, s);
+        arb_clear(re_v); arb_clear(im_v);
+        acb_mat_clear(tau);
+
+        if (acb_vec_meets_target_rad(theta_tilde_out, n_cosets, target_bits) &&
+            acb_vec_meets_target_rad(g_out, n_cosets, target_bits)) {
+            ok = 1;
+            ok_ms = call_ms;
+            break;
+        }
+        retries++;
+        {
+            slong step = (attempt < 2) ? 64 : (WORD(128) << (attempt - 2));
+            cur_prec += step;
+        }
+    }
+
+    _acb_vec_clear(th, n_cosets);
+    if (retries_out) *retries_out = retries;
+    if (ok_call_ms_out) *ok_call_ms_out = ok_ms;
+    if (total_ms_out) *total_ms_out = flint_adapter_now_ms() - t_all0;
+    return ok ? 0 : -3;
 }
 
 int theta_flint_eval_all_chars(
@@ -205,12 +613,13 @@ int theta_flint_eval_all_chars(
     const theta_input_t *in,
     slong prec)
 {
+    if (!flint_validate_input(in, THETA_MAX_ALL_CHARS_RANK) ||
+        prec < 1 || prec > THETA_MAX_PREC_BITS)
+        return -1;
+
     const slong s = in->s;
     const slong n_cosets = WORD(1) << s;
     const slong n_all = WORD(1) << (2 * s);
-
-    if (s <= 0 || s > 14)
-        return -1;
 
     fmpq_t wyinvw;
     fmpq_init(wyinvw);
@@ -230,8 +639,19 @@ int theta_flint_eval_all_chars(
         double val = arf_get_d(arb_midref(tmp_q), ARF_RND_UP);
         arb_clear(tmp_q);
         if (val > 0.0 && isfinite(val)) {
-            slong extra = (slong)ceil(val * 4.532360141827194) + 32;
-            if (extra > 0) work_prec += extra;
+            double extra_d = ceil(val * 4.532360141827194) + 32.0;
+            if (!isfinite(extra_d) || extra_d > (double)THETA_MAX_PREC_BITS) {
+                fmpq_clear(wyinvw);
+                return -2;
+            }
+            slong extra = (slong)extra_d;
+            if (extra > 0) {
+                if (work_prec > THETA_MAX_PREC_BITS + 1024 - extra) {
+                    fmpq_clear(wyinvw);
+                    return -2;
+                }
+                work_prec += extra;
+            }
         }
     }
 
@@ -271,17 +691,20 @@ int theta_flint_eval_all_chars(
         arb_one(damp);
     }
 
+    int finite_ok = arb_is_finite(damp);
     for (slong a = 0; a < n_cosets; a++) {
         ulong a_flint = reverse_bits_s((ulong)a, s);
         for (slong b = 0; b < n_cosets; b++) {
             ulong b_flint = reverse_bits_s((ulong)b, s);
             ulong ab = (a_flint << s) | b_flint;
             slong dst = a * n_cosets + b;
+            if (!acb_is_finite(th_all + ab)) finite_ok = 0;
             if (raw_theta_all_out != NULL)
                 acb_set_round(raw_theta_all_out + dst, th_all + ab, prec);
             if (theta_tilde_all_out != NULL) {
                 acb_mul_arb(theta_tilde_all_out + dst, th_all + ab, damp, work_prec);
                 acb_set_round(theta_tilde_all_out + dst, theta_tilde_all_out + dst, prec);
+                if (!acb_is_finite(theta_tilde_all_out + dst)) finite_ok = 0;
             }
         }
     }
@@ -292,7 +715,7 @@ int theta_flint_eval_all_chars(
     _acb_vec_clear(z, s);
     acb_mat_clear(tau);
     fmpq_clear(wyinvw);
-    return 0;
+    return finite_ok ? 0 : -3;
 }
 
 /* ============================================================================
@@ -313,6 +736,7 @@ typedef struct {
     const fmpq *da;     /* exact d_a(Y; t) */
     slong a_mask;
     slong *cur_n;       /* integer vector n in Z^s */
+    int range_err;
     acb_t acc;
     arb_t pi_val;
     fmpq_t qy_tmp, qx_tmp, lin_tmp, diff_tmp;
@@ -408,9 +832,16 @@ static void direct_sum_rec(direct_sum_ctx_t *ctx, slong idx, double acc_r2)
     double half_a = 0.5 * ((ctx->a_mask >> idx) & 1);
     double cen = ctx->t_d[idx] - half_a - sh / rii;
     double rad = sqrt(rem) / rii + 1e-9;
-    slong lo = (slong)floor(cen - rad);
-    slong hi = (slong)ceil(cen + rad);
-    for (slong n_i = lo; n_i <= hi; n_i++) {
+    double lo_d = floor(cen - rad);
+    double hi_d = ceil(cen + rad);
+    const double max_coord = (double)(WORD_MAX / 4);
+    if (!isfinite(lo_d) || !isfinite(hi_d) || fabs(lo_d) > max_coord || fabs(hi_d) > max_coord) {
+        ctx->range_err = 1;
+        return;
+    }
+    slong lo = (slong)lo_d;
+    slong hi = (slong)hi_d;
+    for (slong n_i = lo; n_i <= hi && !ctx->range_err; n_i++) {
         double vi = (double)n_i + half_a - ctx->t_d[idx];
         double d = rii * vi + sh;
         double nxt = acc_r2 + d * d;
@@ -429,6 +860,11 @@ int theta_direct_sum_eval(
     double R2_pad,
     slong prec)
 {
+    if (!flint_validate_input(in, THETA_MAX_RANK) || da_z == NULL ||
+        !isfinite(R2_pad) || R2_pad < 0.0 ||
+        prec < 1 || prec > THETA_MAX_PREC_BITS)
+        return -1;
+
     const slong s = in->s;
     const slong n_cosets = WORD(1) << s;
     const slong work_prec = prec + 32;
@@ -456,13 +892,35 @@ int theta_direct_sum_eval(
     /* Double-precision upper Cholesky R_up of Y for ellipsoid enumeration */
     double **R_up = (double **)calloc((size_t)s, sizeof(double *));
     double *t_d = (double *)calloc((size_t)s, sizeof(double));
+    if (!R_up || !t_d) {
+        free(R_up);
+        free(t_d);
+        if (t_vec) _fmpq_vec_clear(t_vec, s);
+        return -3;
+    }
     arb_t tmp_a;
     arb_init(tmp_a);
     for (slong i = 0; i < s; i++) {
         R_up[i] = (double *)calloc((size_t)s, sizeof(double));
+        if (!R_up[i]) {
+            arb_clear(tmp_a);
+            for (slong r = 0; r < s; r++) free(R_up[r]);
+            free(R_up);
+            free(t_d);
+            if (t_vec) _fmpq_vec_clear(t_vec, s);
+            return -3;
+        }
         if (in->has_shift) {
             arb_set_fmpq(tmp_a, t_vec + i, 64);
             t_d[i] = arf_get_d(arb_midref(tmp_a), ARF_RND_NEAR);
+            if (!isfinite(t_d[i])) {
+                arb_clear(tmp_a);
+                for (slong r = 0; r < s; r++) free(R_up[r]);
+                free(R_up);
+                free(t_d);
+                if (t_vec) _fmpq_vec_clear(t_vec, s);
+                return -2;
+            }
         }
     }
     for (slong i = 0; i < s; i++) {
@@ -472,7 +930,7 @@ int theta_direct_sum_eval(
             for (slong k = 0; k < i; k++)
                 acc -= R_up[k][i] * R_up[k][j];
             if (i == j) {
-                if (acc <= 0.0) {
+                if (!(acc > 0.0) || !isfinite(acc)) {
                     arb_clear(tmp_a);
                     for (slong r = 0; r < s; r++) free(R_up[r]);
                     free(R_up);
@@ -483,6 +941,14 @@ int theta_direct_sum_eval(
                 R_up[i][i] = sqrt(acc);
             } else {
                 R_up[i][j] = acc / R_up[i][i];
+                if (!isfinite(R_up[i][j])) {
+                    arb_clear(tmp_a);
+                    for (slong r = 0; r < s; r++) free(R_up[r]);
+                    free(R_up);
+                    free(t_d);
+                    if (t_vec) _fmpq_vec_clear(t_vec, s);
+                    return -2;
+                }
             }
         }
     }
@@ -499,6 +965,14 @@ int theta_direct_sum_eval(
     ctx.R_up = R_up;
     ctx.t_d = t_d;
     ctx.cur_n = (slong *)calloc((size_t)s, sizeof(slong));
+    if (!ctx.cur_n) {
+        arb_clear(tmp_a);
+        for (slong r = 0; r < s; r++) free(R_up[r]);
+        free(R_up);
+        free(t_d);
+        if (t_vec) _fmpq_vec_clear(t_vec, s);
+        return -3;
+    }
     acb_init(ctx.acc);
     arb_init(ctx.pi_val);
     arb_const_pi(ctx.pi_val, work_prec);
@@ -516,14 +990,19 @@ int theta_direct_sum_eval(
     arb_init(da_arb);
     arb_init(damp);
 
-    for (slong a = 0; a < n_cosets; a++) {
+    for (slong a = 0; a < n_cosets && !ctx.range_err; a++) {
         ctx.a_mask = a;
         ctx.da = da_z + a;
         arb_set_fmpq(tmp_a, da_z + a, 64);
         double da_d = arf_get_d(arb_midref(tmp_a), ARF_RND_UP);
+        if (!isfinite(da_d) || !isfinite(da_d + R2_pad)) {
+            ctx.range_err = 1;
+            break;
+        }
         ctx.R2_lim = da_d + R2_pad;
         acb_zero(ctx.acc);
         direct_sum_rec(&ctx, s - 1, 0.0);
+        if (ctx.range_err) break;
 
         if (g_out != NULL)
             acb_set_round(g_out + a, ctx.acc, prec);
@@ -556,5 +1035,5 @@ int theta_direct_sum_eval(
     free(R_up);
     free(t_d);
     if (t_vec) _fmpq_vec_clear(t_vec, s);
-    return 0;
+    return ctx.range_err ? -4 : 0;
 }

@@ -281,7 +281,7 @@ int main(void)
         }
         theta_opts_t opts;
         theta_opts_default(&opts);
-        opts.mode = THETA_MODE_SHARED_ARC;
+        opts.mode = THETA_MODE_STREAM_PC;
         opts.voronoi_backend = VORONOI_MV13;
         theta_output_t out;
         theta_output_init(&out, 3);
@@ -291,7 +291,7 @@ int main(void)
         assert(theta_flint_eval_modified(fl, NULL, &in, 192) == 0);
         for (slong a = 0; a < 8; a++)
             assert(acb_overlaps(out.theta_tilde + a, fl + a));
-        printf("  [mv13] E2E F_3 shifted (128b) + A3  s=3 M=%2ld t=%.1fms | FLINT acb_overlaps [PASS]\n",
+        printf("  [mv13] E2E F_3 shifted (128b) + PC  s=3 M=%2ld t=%.1fms | FLINT acb_overlaps [PASS]\n",
                out.diag.M_nodes, out.diag.time_total_ms);
         fflush(stdout);
         _acb_vec_clear(fl, 8);

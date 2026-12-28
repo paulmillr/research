@@ -1,7 +1,10 @@
-"""Audited standalone complex Riemann theta solver & symplectic lattice hardness package.
+"""Small-s pure-Python verification prototype & closed-form cost-model suite (Secs. 1-6).
 
-Exports pure-Python verification primitives for Secs. 1-6 (approximate Cholesky sphere pruning
-with exact Fraction leaf comparisons and prototype float64/Decimal witnesses) using stdlib only.
+Scope: Exports pure-stdlib Python verification helpers, exact rational/Decimal regressions,
+closed-form Cartan/multidimensional cost evaluators, and small-s float64/Decimal smoke witnesses
+for Table 3 and reproduce.py. The certified arbitrary-B ball-arithmetic implementation of
+Algorithms A.1-A.4 (with exact MV13 ComputeVoronoi, dyadic L_W_hat, and Tier 1-3A certification)
+lives in the companion C11/FLINT/Arb library `c_solver/` (`libthetasolver 1.0.0`).
 """
 from .core import (
     brute_second_shortest_gap_f,

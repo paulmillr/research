@@ -54,13 +54,15 @@ from .proof_checks import _spec_norm_sym
 
 
 def verify_live_las_vegas_loop():
-    """Small-rank float64/Decimal prototype execution of Algorithm A.4's Las Vegas certification & restart loop.
+    """Small-rank float64/Decimal prototype smoke witness of Algorithm A.4's Las Vegas restart loop.
 
-    Explicitly enforces all four online invariants (i)-(iv) from Appendix A.4 on a dense shifted s=3
+    Exercises online invariants (i)-(iv) from Appendix A.4 on normalized g_a for a dense shifted s=3
     instance using the Certified Parameter Table formulas (sigma_0, sigma_{0,Y}, sigma_u, sigma_w, r_0),
     checking spectral/vector norm bounds AFTER dyadic rounding (on the actual rounded matrices/vectors
     passed to the solver) and verifying Stage-1 modulus floor, genuine branch_closed flag, and Stage-2
-    half-plane alignment (prototype execution in float64/Decimal, distinct from arbitrary-B ball arithmetic).
+    half-plane alignment against a brute-force reference. Full arbitrary-B outward-rounded ball-arithmetic
+    certification (rad(g_a) < 2^{-B}, rad(theta_tilde_a) < 2^{-B}, and modified/factored raw output
+    emission) is implemented and certified in c_solver/.
     """
     old_p = getcontext().prec
     getcontext().prec = 55
@@ -148,7 +150,9 @@ def verify_live_las_vegas_loop():
 
         _, _, _, d_z_base, _, _ = _coset_mins(Y_dec, t_dec, vr_Y)
         nodes = [r_0 * math.cos((2 * k + 1) * math.pi / (2 * M_cheb)) for k in range(M_cheb)]
-        rnodes = [Decimal(str(round(nodes[k], 12))) for k in range(M_cheb)]
+        ndig = max(12, math.ceil(2.0 * math.log10(max(2, M_cheb))) + 6)
+        q_step = Decimal(10) ** (-ndig)
+        rnodes = [Decimal(repr(nodes[k])).quantize(q_step) for k in range(M_cheb)]
         wts_dec = _barycentric_weights_at_zero_dec(rnodes)
         wts = [float(w) for w in wts_dec]
 
@@ -171,7 +175,8 @@ def verify_live_las_vegas_loop():
             if gap_k < delta_floor:
                 trial_ok = False
                 break
-            J_k = max(4, math.ceil(math.log2(16.0 / gap_k)))
+            c_seed = 4.0 * s * math.log2(s + 2.0) + 16.0
+            J_k = max(4, math.ceil(math.log2(c_seed / float(gap_k))))
             qX_0 = [_quad_dec(Xk, v0_0[a]) for a in range(N2)]
             qX_z = [_quad_dec(Xk, v0_z[a]) + 2 * sum(v0_z[a][i] * uk[i] for i in range(s)) for a in range(N2)]
 

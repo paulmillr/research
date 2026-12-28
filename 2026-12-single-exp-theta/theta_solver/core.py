@@ -606,6 +606,7 @@ def circle_cauchy_sqrt_extract(
     r_cand_list=(1.25, 1.35, 1.45),
     theta_cand_list=(math.pi, 0.5 * math.pi, 1.5 * math.pi, 0.75 * math.pi, 1.25 * math.pi),
     N_fft=64,
+    neg_tol=1e-10,
 ):
     """Thm 4.1 Zero-Free-Circle Cauchy-FFT Square-Root Extractor (annihilates Obs 2.3(3)).
 
@@ -686,8 +687,10 @@ def circle_cauchy_sqrt_extract(
                 coeffs.append((acc * inv_N) / r_pow)
                 r_pow *= r_star
             if abs(coeffs[0] - sign_at_0) < 0.25 * abs(sign_at_0):
-                # Strict continuous polynomial-square + Hardy-space holomorphy check (rejects odd-zero
-                # functions such as G(h) = h - z_0 even if discrete stepping missed a branch jump).
+                # Branch alignment at h = 0 follows caller-supplied `sign_at_0` (anchored inductively
+                # from the unique top-level seed at tau_0 in Alg. A.2/A.4; does not reject global
+                # negation of a flipped external seed). Strict continuous polynomial-square + Hardy-space
+                # holomorphy check rejects odd-zero functions such as G(h) = h - z_0.
                 h_pts = [circ_pts[q * stride] for q in range(N_fft)]
                 G_samples = [eval_G_fn(hq) for hq in h_pts]
                 min_g = min(abs(z) for z in G_samples)
@@ -705,19 +708,22 @@ def circle_cauchy_sqrt_extract(
                     mag_neg = abs(acc_neg * inv_N)
                     if mag_neg > neg_mode_max:
                         neg_mode_max = mag_neg
-                if neg_mode_max > 1e-4 * max_f:
+                if neg_mode_max > neg_tol * max_f:
                     continue
                 # 2. Pointwise circle residual: max_q |f(h_q)^2 - G(h_q)| <= 1e-3 * max_g
                 max_pt_err = 0.0
+                max_p_circ = 0.0
                 for q in range(N_fft):
                     fq = ps_eval(coeffs, h_pts[q])
+                    afq = abs(fq)
+                    if afq > max_p_circ:
+                        max_p_circ = afq
                     err_q = abs(fq * fq - G_samples[q])
                     if err_q > max_pt_err:
                         max_pt_err = err_q
                 if max_pt_err > 1e-3 * max_g:
                     continue
-                # 3. Coefficient-space l1-weighted residual on |h| <= r_star:
-                #    sum_k |(f^2)_k - g_k| r_star^k <= 1e-3 * max_g
+                # 3. Coefficient-space l1-weighted residual on |h| <= r_star + Blaschke-Harnack check
                 d_g = min(N_fft // 2, 2 * d_out - 1)
                 g_coeffs = []
                 r_p = 1.0
@@ -742,6 +748,16 @@ def circle_cauchy_sqrt_extract(
                     r_p *= r_star
                 if l1_err > 1e-3 * max_g:
                     continue
+                # Continuous Blaschke-Harnack sign-lock check at h = 1 (App. D.1(2))
+                if r_star > 1.0 + 1e-6:
+                    m_0_bh = max(abs(coeffs[0] + sign_at_0), 1e-30)
+                    M_tot_bh = max(math.sqrt(max_g) + max_p_circ, m_0_bh)
+                    E_bh = (r_star + 1.0) / (r_star - 1.0)
+                    p_at_1 = abs(ps_eval(coeffs, 1.0))
+                    if p_at_1 > 1e-12:
+                        ratio_log = math.log(max(l1_err, 1e-300) / M_tot_bh) + E_bh * math.log(M_tot_bh / m_0_bh)
+                        if ratio_log > math.log(0.5 * p_at_1):
+                            continue
                 return coeffs, r_star, theta_star, min(ray_min, circ_min)
     raise RuntimeError("Circle-Cauchy-FFT sqrt failed to find a zero-free (r_*, theta_*)")
 
@@ -752,7 +768,7 @@ def solve_tau_circle_fft_node(X, da, top_eval_fn, J, d_ord=20, ratio=0.80, N_fft
     tau_0 = float(1 << J)
     J_den = max(1, J)
     r_out = [1.25 + 0.25 * j / J_den for j in range(J + 1)]
-    d_G = min(N_fft // 2, 24)
+    d_G = N_fft // 2
     ang_out = [2.0 * math.pi * q / N_fft for q in range(N_fft)]
     unit_out = [cmath.exp(1j * th) for th in ang_out]
     h_out_all = [[r_out[j] * u for u in unit_out] for j in range(J + 1)]
@@ -835,13 +851,23 @@ def solve_tau_circle_fft_node(X, da, top_eval_fn, J, d_ord=20, ratio=0.80, N_fft
             min_m = math.sqrt(min_m2)
             f_fft = fft_radix2(vals, inverse=False)
             if abs(f_fft[0] * inv_N - sign0) < 0.25 * abs(sign0):
+                f_scale = max(1e-15, max(abs(z) for z in vals))
+                if max(abs(f_fft[k]) * inv_N for k in range(half_N, N_fft)) > 1e-5 * f_scale:
+                    continue
                 modes_lo = [0j] * N_fft
+                g_modes_lo = [0j] * N_fft
                 val_at_1 = 0j
                 for k in range(d_ord):
                     fk = f_fft[k]
                     modes_lo[k] = fk * lo_scales[k]
+                    g_modes_lo[k] = G_fft[k] * lo_scales[k]
                     val_at_1 += fk * one_scales[k]
-                return fft_radix2(modes_lo, inverse=True), val_at_1, min_m
+                f_lo_out = fft_radix2(modes_lo, inverse=True)
+                g_lo_chk = fft_radix2(g_modes_lo, inverse=True)
+                g_lo_scale = max(1e-15, max(abs(z) for z in g_lo_chk))
+                if max(abs(f_lo_out[q] * f_lo_out[q] - g_lo_chk[q]) for q in range(N_fft)) > 1e-4 * g_lo_scale:
+                    continue
+                return f_lo_out, val_at_1, min_m
         eval_G = lambda h, gp=G_poly: ps_eval(gp, h)
         r_cands = (
             r_hi,
@@ -851,7 +877,7 @@ def solve_tau_circle_fft_node(X, da, top_eval_fn, J, d_ord=20, ratio=0.80, N_fft
             r_lo,
         )
         f_poly, r_star, _, min_m = circle_cauchy_sqrt_extract(
-            eval_G, sign0, d_ord, r_cand_list=r_cands, N_fft=N_fft
+            eval_G, sign0, d_ord, r_cand_list=r_cands, N_fft=N_fft, neg_tol=1e-6
         )
         assert r_lo - 1e-12 <= r_star <= r_hi + 1e-12
         modes_lo = [0j] * N_fft
@@ -885,7 +911,8 @@ def solve_tau_circle_fft_node(X, da, top_eval_fn, J, d_ord=20, ratio=0.80, N_fft
             sc_next = float(1 << (j + 1))
             pre_j = lvl_pre[j]
             h_hi = h_out_all[j + 1]
-            sc_tcur = sc_next * t_cur
+            r_hi = r_out[j + 1]
+            min_re_tau = t_cur - abs(dt) * r_hi
             neg_pi_sc = neg_pi * sc_next
             w_cache = {}
             nxt_circ = []
@@ -897,7 +924,7 @@ def solve_tau_circle_fft_node(X, da, top_eval_fn, J, d_ord=20, ratio=0.80, N_fft
                 if a == 0:
                     for c in range(N2):
                         gap = da[c] + da[c] - da_a
-                        if sc_tcur * gap > 24.0:
+                        if min_re_tau > 0.0 and math.pi * sc_next * min_re_tau * gap > 45.0:
                             continue
                         cc = cur_circ[c]
                         w_base = neg_pi_sc * gap
@@ -928,7 +955,7 @@ def solve_tau_circle_fft_node(X, da, top_eval_fn, J, d_ord=20, ratio=0.80, N_fft
                         if c > ca:
                             continue
                         gap = da[c] + da[ca] - da_a
-                        if sc_tcur * gap > 24.0:
+                        if min_re_tau > 0.0 and math.pi * sc_next * min_re_tau * gap > 45.0:
                             continue
                         cc = cur_circ[c]
                         cca = cur_circ[ca]
@@ -1032,7 +1059,8 @@ def solve_k2_tiebreak_circle_fft(X, Y, DX, DY, r0=0.14, M_cheb=16, d_ord=20):
     DX_cur, DY_cur = DX, DY
     old_prec_core = getcontext().prec
     try:
-        for trial in range(8):
+        trial = 0
+        while True:
             if trial > 0:
                 rng_fb = random.Random(20261220 + 97 * s + 13 * trial)
                 sig_x = 1.0 / (4.0 * (2.0 * math.sqrt(2.0 * s) + 6.0))
@@ -1054,7 +1082,8 @@ def solve_k2_tiebreak_circle_fft(X, Y, DX, DY, r0=0.14, M_cheb=16, d_ord=20):
                     trial_ok = False
                     break
                 min_gap_all = min(min_gap_all, gap_k)
-                J_gap = max(4, math.ceil(math.log2(14.0 / gap_k)))
+                c_seed = 4.0 * s * math.log2(s + 2.0) + 16.0
+                J_gap = max(4, math.ceil(math.log2(c_seed / gap_k)))
                 max_J_all = max(max_J_all, J_gap)
                 da = [0.25 * D_min[a] for a in range(N2)]
                 getcontext().prec = max(50, old_prec_core)
@@ -1097,7 +1126,7 @@ def solve_k2_tiebreak_circle_fft(X, Y, DX, DY, r0=0.14, M_cheb=16, d_ord=20):
                     acc[a] += wk * vals_k[a]
             if trial_ok:
                 return acc, min_gap_all, max_J_all
-        raise RuntimeError("Las Vegas tie-breaking restart exhausted without certifying gap >= Delta_floor")
+            trial += 1
     finally:
         getcontext().prec = old_prec_core
 

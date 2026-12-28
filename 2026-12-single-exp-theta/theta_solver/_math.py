@@ -45,8 +45,9 @@ def log2_add(a: float, b: float) -> float:
 
 def bitops_mv13(D: int, P_mv: float) -> float:
     """MV13 concrete bit-ops: J_steps = log2(P_mv) doubling steps * D * P_mv * log2(P_mv)."""
-    J_steps = max(4.0, math.log2(P_mv))
-    return math.log2(J_steps) + math.log2(D) + math.log2(P_mv) + math.log2(math.log2(P_mv))
+    P_eff = max(4.0, float(P_mv))
+    J_steps = max(4.0, math.log2(P_eff))
+    return math.log2(J_steps) + math.log2(D) + math.log2(P_eff) + math.log2(math.log2(P_eff))
 
 
 def blichfeldt_rho_upper(r: int, u: float) -> float:
@@ -233,18 +234,41 @@ def exact_shell_log2_E(s: int, scale_lam1_sq: float) -> float:
 
 def exact_cartan_level_Q(s: int, j: int, M: int, K: float, J: int, K_Y=None, lam1_sq: float = math.sqrt(3.0) / 2.0):
     """Unconditional global 2^s-coset rotational-GOE upper-half-plane Cartan bound at level j."""
+    if s < 1 or j < 0 or M < 1 or J < 1 or K < 0.0 or lam1_sq <= 0.0:
+        raise ValueError(f"Invalid domain parameters: s={s}, j={j}, M={M}, K={K}, J={J}, lam1_sq={lam1_sq}")
     if K_Y is None:
         K_Y = 0.5 * s
-    sc = float(1 << min(j, 30))
-    log2_E_strip = exact_shell_log2_E(s, 0.5 * sc * lam1_sq)
-    log2_E_anchor = exact_shell_log2_E(s, sc * lam1_sq)
-    ln_E_strip = log2_E_strip * math.log(2.0)
-    ln_E1 = log2_E_anchor * math.log(2.0)
-    beta_sc = (81.0 / (16.0 * math.pi * lam1_sq)) * (ln_E1 + 3.5)
-    inv_one_minus_r = 2.0 * (beta_sc + 1.0)
-    ln_M_y0_over_c = ln_E_strip + 0.5 * math.pi * K_Y * lam1_sq + math.log(1.0 / 0.95)
-    n_int = math.ceil(sc / (16.0 * beta_sc))
-    c_part = n_int * (4.0 * math.pi * math.e * (beta_sc + 1.0)) / sc
+    elif K_Y < 0.0:
+        raise ValueError(f"K_Y must be >= 0, got {K_Y}")
+    eff_log2 = j + math.log2(lam1_sq)
+    if eff_log2 > 800.0:
+        # Asymptotic exact regime: 2^j * lam1_sq > 2^800 so all r >= 2 shells are < 2^{-10^200},
+        # while the r = 1 shell contributes (2 * 1)^s = 2^s => exact_shell_log2_E = s (NOT 0!).
+        log2_E_strip = float(s) + 1e-12
+        log2_E_anchor = float(s) + 1e-12
+        ln_E_strip = log2_E_strip * math.log(2.0)
+        ln_E1 = log2_E_anchor * math.log(2.0)
+        beta_sc = (81.0 / (16.0 * math.pi * lam1_sq)) * (ln_E1 + 3.5)
+        inv_one_minus_r = 2.0 * (beta_sc + 1.0)
+        ln_M_y0_over_c = ln_E_strip + 0.5 * math.pi * K_Y * lam1_sq + math.log(1.0 / 0.95)
+        c_part = (4.0 * math.pi * math.e * (beta_sc + 1.0)) / (16.0 * beta_sc) * (1.0 + 1e-12)
+    else:
+        sc_lam1_sq = math.ldexp(lam1_sq, j)
+        log2_E_strip = exact_shell_log2_E(s, 0.5 * sc_lam1_sq)
+        log2_E_anchor = exact_shell_log2_E(s, sc_lam1_sq)
+        ln_E_strip = log2_E_strip * math.log(2.0)
+        ln_E1 = log2_E_anchor * math.log(2.0)
+        beta_sc = (81.0 / (16.0 * math.pi * lam1_sq)) * (ln_E1 + 3.5)
+        inv_one_minus_r = 2.0 * (beta_sc + 1.0)
+        ln_M_y0_over_c = ln_E_strip + 0.5 * math.pi * K_Y * lam1_sq + math.log(1.0 / 0.95)
+        if j <= 1000:
+            sc = math.ldexp(1.0, j)
+            n_int = math.ceil(sc / (16.0 * beta_sc))
+            n_int_over_sc = n_int / sc
+        else:
+            # Exact upper bound for j > 1000 without float overflow: ceil(x)/x <= 1/y + 2^{-j}
+            n_int_over_sc = (1.0 / (16.0 * beta_sc)) + math.ldexp(1.0, -1000)
+        c_part = n_int_over_sc * (4.0 * math.pi * math.e * (beta_sc + 1.0))
     ln_inv_eta = s * math.log(2.0) + math.log(
         max(10.0, 1250.0 * M * M * (K + 1.0) * J * (2.0 * math.sqrt(2.0 * s) + 6.0) * math.sqrt(s))
     )
@@ -276,7 +300,7 @@ def cartan_inner_bits(
         raise ValueError(kappa_mode)
 
     log2_E0 = exact_shell_log2_E(s, 0.5 * lam1_eff)
-    M = math.ceil((B_prec + log2_E0) / math.log2(2.0 + math.sqrt(3.0)))
+    M = math.ceil((B_prec + log2_E0 + 5.0) / math.log2(2.0 + math.sqrt(3.0)))
     M += M % 2
 
     P_init = B_prec
@@ -311,8 +335,9 @@ def cartan_inner_bits(
     d = math.ceil((P_init + log2_E0) / math.log2(5.0 / 4.0))
 
     if kappa_mode == "k3":
-        stage0 = 2.0 * s + extra_calls_bits + TIE_OVERHEAD_BITS + bitops_mv13(s, B_prec)
-        stage1a = 3.0 * s + extra_calls_bits + 2.0 + 2.0 * math.log2(s) + math.log2(B_prec) + math.log2(math.log2(B_prec))
+        P_b = max(4.0, float(B_prec))
+        stage0 = 2.0 * s + extra_calls_bits + TIE_OVERHEAD_BITS + bitops_mv13(s, P_b)
+        stage1a = 3.0 * s + extra_calls_bits + 2.0 + 2.0 * math.log2(s) + math.log2(P_b) + math.log2(math.log2(P_b))
         stage1b = 2.0 * s + extra_calls_bits + 2.0 * math.log2(s) + math.log2(P_init) + math.log2(math.log2(P_init))
         prep = log2_add(log2_add(stage0, stage1a), stage1b)
     else:

@@ -21,6 +21,8 @@ from .multidim_costs import (
 def xor_conv_fwht_dec(f, g):
     """Exact high-precision XOR convolution via Walsh-Hadamard transform (Decimal complex pairs)."""
     n = len(f)
+    if len(g) != n or n < 1 or (n & (n - 1)) != 0:
+        raise ValueError(f"xor_conv_fwht_dec requires equal power-of-two lengths (got {len(f)}, {len(g)})")
     a_re = [x[0] for x in f]
     a_im = [x[1] for x in f]
     b_re = [x[0] for x in g]
@@ -95,7 +97,7 @@ def fwht_inner_bits(
         M = math.ceil((B_prec + bern_pad) / rate_cheb)
         M = max(4, M + (M % 2))
         M_eff = M if r_sh_bits <= 0.0 else int(M * (2.0 ** (0.5 * r_sh_bits)))
-        do_decouple = (kappa_mode == "k3" or B_prec > 1e7)
+        do_decouple = True
         P_s1 = 64.0 if do_decouple else B_prec
         J = max(4, 3 * s if kappa_mode == "k2" else 8)
         for _ in range(6):
@@ -195,8 +197,9 @@ def fwht_inner_bits(
                 work_s1_3b += b3_one
 
         if kappa_mode == "k3":
-            stage0 = 2.0 * s + extra_calls_bits + TIE_OVERHEAD_BITS + bitops_mv13(s, B_prec)
-            stage1a = 3.0 * s + extra_calls_bits + 2.0 + 2.0 * math.log2(s) + math.log2(B_prec) + math.log2(math.log2(B_prec))
+            P_b = max(4.0, float(B_prec))
+            stage0 = 2.0 * s + extra_calls_bits + TIE_OVERHEAD_BITS + bitops_mv13(s, P_b)
+            stage1a = 3.0 * s + extra_calls_bits + 2.0 + 2.0 * math.log2(s) + math.log2(P_b) + math.log2(math.log2(P_b))
             stage1b = 2.0 * s + extra_calls_bits + 2.0 * math.log2(s) + math.log2(P_s1) + math.log2(math.log2(P_s1))
             prep = log2_add(log2_add(stage0, stage1a), stage1b)
         else:
